@@ -36,7 +36,7 @@ docker compose config
 业务应用 `python:3.11.9-slim`（精简、版本固定、可复现）；Nginx `nginx:1.27-alpine`（轻量、适合反向代理）。均固定到具体版本标签，不使用 `latest`。
 
 ## 3 端口规划
-nginx 容器 80 映射宿主机 `NGINX_PORT`（默认 8080），为唯一对外入口；app 容器 5000 仅 `expose` 不映射，走 compose 内网。
+nginx 容器 80 映射宿主机 `WEB_PORT`（默认 8080），为唯一对外入口；app 容器 5000 仅 `expose` 不映射，走 compose 内网。
 
 ## 4 挂载设计
 `./nginx/conf` 挂载到 `/etc/nginx/conf.d`（改配置免重建）；`./nginx/html` 挂载到 `/usr/share/nginx/html`；命名卷 `app_data` 挂载 `/app/data` 实现数据持久化。配置类挂载统一加 `:ro`，避免容器内误改。
