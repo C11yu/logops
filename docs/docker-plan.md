@@ -52,6 +52,3 @@ nginx 用 `wget` 访问 `/nginx-health`；app 用 python 请求 `/health` 并设
 
 ## 8 Nginx 要点
 `proxy_pass http://app:5000` 依赖 compose 内网 DNS；转发 `Host`、`X-Real-IP` 等头；日志输出 stdout 便于 `docker logs`；静态资源与健康检查不转发后端。
-
-## 9 交付规范
-方案、Dockerfile、compose、nginx 配置、脚本提交到 `feature/docker` 分支，不直接修改 main；`.env` 禁止入库；运行截图与环境检查截图通过微信提交。
