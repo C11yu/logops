@@ -128,7 +128,7 @@ log_info 'Generating access logs...'
 awk -v count="$COUNT" -v now="$NOW" '
 BEGIN {
     # 初始化随机数生成器
-    srand()
+    srand(123)
 
     # 定义模拟访问路径，并获取 URL 数量
     n = split("/ /index.html /login /register /about /contact /news /products /search /api/users /api/products /api/login /api/orders /dashboard /profile /logout /help /static/style.css /static/app.js /favicon.ico", urls, " ")
