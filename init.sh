@@ -50,8 +50,8 @@ else
     fi
     cp "${ENV_TPL}" "${ENV_FILE}"
     RAND_PASS=$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
-    sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=${RAND_PASS}/" "${ENV_FILE}"
-    log "📄 已从 .env.example 生成 .env，并写入随机数据库密码"
+    sed -i "s/^APP_PASSWORD=.*/APP_PASSWORD=${RAND_PASS}/" "${ENV_FILE}"
+    log "📄 已从 .env.example 生成 .env，并写入随机应用密码"
 fi
 
 log "===== logops 环境初始化完成 ====="
