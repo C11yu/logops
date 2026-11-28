@@ -23,19 +23,16 @@ cat <<EOF
 EOF
 }
 
-# 参数解析（放在最前面！）
-if [[ $# -gt 0 ]]; then
-    case "$1" in
-        --help)
-            show_help
-            exit 0
-            ;;
-        *)
-            log "❌ 错误：不支持参数 '$1'"
-            show_help
-            exit 2
-            ;;
-    esac
+# 参数解析
+if [[ $# -eq 0 ]]; then
+    :
+elif [[ $# -eq 1 && "$1" == "--help" ]]; then
+    show_help
+    exit 0
+else
+    log "❌ 错误：不支持传入的参数"
+    show_help
+    exit 2
 fi
 
 # 获取脚本所在项目根目录
