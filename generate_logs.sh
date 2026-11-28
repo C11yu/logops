@@ -96,7 +96,7 @@ done
 mkdir -p "$ROOT/data/logs"
 
 # 默认保留已有日志，防止重复执行时误覆盖数据
-if [[ -e "$LOG" && "$FORCE" == 0 ]]; then
+if [[ -s "$LOG" && "$FORCE" == 0 ]]; then
     log_warn 'access.log already exists.'
     log_info 'Existing records have been preserved.'
     log_info 'Use --force to regenerate sample logs.'
