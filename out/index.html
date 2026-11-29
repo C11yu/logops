@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>日志分析看板</title>
+<!-- 全部本地资源，不引用在线 CDN -->
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <h1>日志分析看板</h1>
+  <div class="meta">
+    <span id="updated">数据加载中…</span>
+    <button id="btn-reload" type="button">刷新</button>
+  </div>
+</header>
+
+<section class="kpis" id="kpis"></section>
+
+<section class="panel">
+  <h2>请求量 TOP N</h2>
+  <table id="topn">
+    <thead>
+      <tr><th>#</th><th>路径</th><th>请求数</th><th>占比</th></tr>
+    </thead>
+    <tbody><tr><td colspan="4" class="empty">等待数据…</td></tr></tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2>状态码分布</h2>
+  <table id="status">
+    <thead>
+      <tr><th>状态码</th><th>次数</th><th>占比</th></tr>
+    </thead>
+    <tbody><tr><td colspan="3" class="empty">等待数据…</td></tr></tbody>
+  </table>
+</section>
+
+<footer>数据源：<code>summary.csv</code> · 单容器 Nginx 静态托管</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

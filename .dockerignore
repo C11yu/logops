@@ -1,15 +1,11 @@
+# 构建上下文排除项
 .git
 .gitignore
-.gitattributes
+*.zip
+*.tar
+data/logs/*.log
+data/logs/access.log
 .env
-__pycache__/
-*.pyc
-.venv/
-venv/
-node_modules/
-logs/
-*.log
-docs/
-README.md
-start.sh
-start.bat
+.env.test
+*.md
+scripts
