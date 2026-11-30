@@ -60,11 +60,11 @@ cleanup
 mkdir -p data/logs
 if docker run -d --name "$CONTAINER" \
     --user "${HOST_UID}:${HOST_GID}" \
-    -p "${WEB_PORT}:${WEB_INTERNAL_PORT}" \
+    -p "${TEST_PORT:-18082}:${WEB_INTERNAL_PORT}" \
     -e "WEB_INTERNAL_PORT=${WEB_INTERNAL_PORT}" \
     -e TZ=Asia/Shanghai \
     -v "$(pwd)/conf:/etc/nginx/conf.d:ro" \
-    -v "$(pwd)/out:/usr/share/nginx/html:ro" \
+    -v "$(pwd)/out:/usr/share/nginx/html/data:ro" \
     -v "$(pwd)/data/logs:/logs:rw" \
     "$IMAGE" > /dev/null; then
   pass "docker run 启动成功"
@@ -89,14 +89,20 @@ else
 fi
 
 section "5 首页与 /health 访问"
-CODE_ROOT=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/" 2>/dev/null)
+CODE_ROOT=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${TEST_PORT:-18082}/" 2>/dev/null)
 [ "$CODE_ROOT" = "200" ] && pass "首页 HTTP 200" || fail "首页返回 ${CODE_ROOT:-连接失败}"
 
-CODE_CSV=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/summary.csv" 2>/dev/null)
-[ "$CODE_CSV" = "200" ] && pass "summary.csv HTTP 200" || fail "summary.csv 返回 ${CODE_CSV:-连接失败}"
+CODE_CSV=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${TEST_PORT:-18082}/data/summary.csv" 2>/dev/null)
+if [ "$CODE_CSV" = "200" ]; then
+  pass "/data/summary.csv HTTP 200"
+elif [ "$CODE_CSV" = "404" ]; then
+  info "/data/summary.csv 尚未生成（C 产出 out/summary.csv 后自动可用）"
+else
+  fail "/data/summary.csv 返回 ${CODE_CSV:-连接失败}"
+fi
 
-BODY=$(curl -s "http://127.0.0.1:${WEB_PORT}/health" 2>/dev/null)
-CODE_HEALTH=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/health" 2>/dev/null)
+BODY=$(curl -s "http://127.0.0.1:${TEST_PORT:-18082}/health" 2>/dev/null)
+CODE_HEALTH=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${TEST_PORT:-18082}/health" 2>/dev/null)
 if [ "$CODE_HEALTH" = "200" ]; then
   pass "/health HTTP 200（响应体：${BODY}）"
 else
@@ -121,7 +127,7 @@ fi
 
 section "8 访问日志写入"
 LINES_BEFORE=$(wc -l < data/logs/nginx_access.log 2>/dev/null || echo 0)
-for _ in 1 2 3 4 5; do curl -s -o /dev/null "http://127.0.0.1:${WEB_PORT}/" || true; done
+for _ in 1 2 3 4 5; do curl -s -o /dev/null "http://127.0.0.1:${TEST_PORT:-18082}/" || true; done
 sleep 1
 LINES_AFTER=$(wc -l < data/logs/nginx_access.log 2>/dev/null || echo 0)
 info "访问前后行数：${LINES_BEFORE} -> ${LINES_AFTER}"
@@ -156,7 +162,7 @@ if docker run -d --name "$NAME_ALT" \
     -p "${EXT2}:${PORT2}" \
     -e "WEB_INTERNAL_PORT=${PORT2}" \
     -v "$(pwd)/conf:/etc/nginx/conf.d:ro" \
-    -v "$(pwd)/out:/usr/share/nginx/html:ro" \
+    -v "$(pwd)/out:/usr/share/nginx/html/data:ro" \
     -v "$(pwd)/data/logs:/logs:rw" \
     "$IMAGE" > /dev/null; then
   sleep 3

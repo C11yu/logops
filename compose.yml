@@ -9,31 +9,31 @@ services:
     container_name: logops-web
     restart: unless-stopped
 
-    # 非 root 运行：运行期注入宿主身份，镜像内不写死用户
+    # 非 root：运行期把宿主机身份注入容器，镜像内不写死用户
     user: "${HOST_UID}:${HOST_GID}"
 
     ports:
-      # 宿主端口 : 容器内部监听端口，两者均由 .env 控制
+      # 宿主机端口 : 容器内部监听端口，两者都来自 .env
       - "${WEB_PORT}:${WEB_INTERNAL_PORT}"
 
     environment:
       TZ: Asia/Shanghai
-      # 内部监听端口，入口脚本据此渲染 Nginx 配置，健康检查也读它
+      # 入口脚本据此渲染 Nginx 配置，HEALTHCHECK 也读它
       WEB_INTERNAL_PORT: "${WEB_INTERNAL_PORT}"
-      # 组内已统一的变量，本周仅透传
+      # 组内已统一变量，本周仅透传，供后续阶段使用
       TOP_N: "${TOP_N:-10}"
       DISK_THRESHOLD: "${DISK_THRESHOLD:-80}"
-      MEM_THRESHOLD: "${MEM_THRESHOLD:-80}"
+      MEM_THRESHOLD: "${MEM_THRESHOLD:-90}"
 
     volumes:
-      # 外部配置片段：只读，容器只做复制，不在原目录写入
+      # Nginx 配置片段：只读，容器只复制不写入
       - ./conf:/etc/nginx/conf.d:ro
-      # 页面与报表：只读
-      - ./out:/usr/share/nginx/html:ro
+      # 统计结果（summary.csv / real/）：只读，只作为 /data 提供下载
+      - ./out:/usr/share/nginx/html/data:ro
       # 真实访问日志与错误日志：读写
       - ./data/logs:/logs:rw
 
-    # 健康检查已在 Dockerfile 定义 HEALTHCHECK，此处不重复
+    # 健康检查在 Dockerfile 中定义，此处不重复
     logging:
       driver: json-file
       options:
