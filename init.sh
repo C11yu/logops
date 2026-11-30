@@ -83,5 +83,57 @@ else
     log "📄 已从 .env.example 生成 .env，并写入随机应用密码"
 fi
 
-log "===== logops 环境初始化完成 ====="
+# 自动生成10w模拟日志
+LOG_FILE="data/logs/access.log"
+GEN_LOG_SCRIPT="./generate_logs.sh"
 
+# ! -s：文件不存在 或者 文件大小为0
+if [[ ! -s "${LOG_FILE}" ]]; then
+    log "📄 日志不存在或为空，准备生成模拟日志"
+    if [[ ! -f "${GEN_LOG_SCRIPT}" ]]; then
+        log "❌ 缺少日志生成脚本：${GEN_LOG_SCRIPT}"
+        exit 1
+    fi
+    bash "${GEN_LOG_SCRIPT}"
+    if [[ $? -ne 0 ]]; then
+        log "❌ 执行 generate_logs.sh 生成日志失败"
+        exit 1
+    fi
+    log "✅ 模拟日志生成完成"
+else
+    log "ℹ️ 已有非空日志，跳过生成"
+fi
+
+# HOST_UID / HOST_GID 日志目录权限适配
+if [[ -f .env ]]; then
+    set -a
+    source .env
+    set +a
+fi
+
+HOST_UID="${HOST_UID:-}"
+HOST_GID="${HOST_GID:-}"
+
+if [[ -z "${HOST_UID}" || -z "${HOST_GID}" ]]; then
+    log "⚠️ HOST_UID / HOST_GID 未配置，跳过日志目录权限设置"
+else
+    if ! [[ "$HOST_UID" =~ ^[0-9]+$ ]] || ! [[ "$HOST_GID" =~ ^[0-9]+$ ]]; then
+        log "❌ HOST_UID 或 HOST_GID 不是合法数字，终止权限配置"
+        exit 1
+    fi
+
+
+    LOG_DIR="data/logs"
+    log "ℹ️ 设置日志目录属主 ${HOST_UID}:${HOST_GID}"
+    if ! chown -R "${HOST_UID}:${HOST_GID}" "${LOG_DIR}"; then
+        log "❌ chown ${LOG_DIR} 执行失败，请检查文件系统权限"
+        exit 1
+    fi
+
+    LOG_FILE="data/logs/access.log"
+    if [[ -f "${LOG_FILE}" ]]; then
+        chown "${HOST_UID}:${HOST_GID}" "${LOG_FILE}"
+    fi
+fi
+
+log "===== logops 环境初始化完成 ====="
