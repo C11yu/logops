@@ -2,7 +2,7 @@
 
 > 分支：`feature/docker-nginx`
 > 版本：第二周交付版（对齐《LogOps 模块接口约定》v2.2，2026-11-28）
-> 维护：D（陈函玉）
+> 维护：D
 > 状态：镜像、非 root、挂载、端口、健康检查已实测通过；看板已按 `metric,dimension,value` 重写；公共文件（`README.md`、`.env.example`、`.gitignore`、`docs/interface-contract.md`）不在本分支修改。
 
 ---
