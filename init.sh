@@ -125,9 +125,8 @@ if [[ ! -s "${LOG_FILE}" ]]; then
         log "❌ 缺少日志生成脚本：${GEN_LOG_SCRIPT}"
         exit 1
     fi
-    bash "${GEN_LOG_SCRIPT}"
-    if [[ $? -ne 0 ]]; then
-        log "❌ 执行 generate_logs.sh 生成日志失败"
+    if ! bash "${GEN_LOG_SCRIPT}"; then
+        log "❌ generate_logs.sh 执行失败，日志生成中断"
         exit 1
     fi
     log "✅ 模拟日志生成完成"
@@ -135,29 +134,5 @@ else
     log "ℹ️ 已有非空日志，跳过生成"
 fi
 
-# 读取 env，设置日志文件属主
-if [[ -f "${ENV_FILE}" ]]; then
-    set -a
-    source "${ENV_FILE}"
-    set +a
-fi
-
-HOST_UID="${HOST_UID:-}"
-HOST_GID="${HOST_GID:-}"
-
-if [[ -z "${HOST_UID}" || -z "${HOST_GID}" ]]; then
-    log "⚠️ HOST_UID / HOST_GID 未配置，跳过日志文件属主设置"
-else
-    if ! [[ "${HOST_UID}" =~ ^[0-9]+$ ]] || ! [[ "${HOST_GID}" =~ ^[0-9]+$ ]]; then
-        log "❌ HOST_UID 或 HOST_GID 不是合法数字，终止权限配置"
-        exit 1
-    fi
-    if [[ -f "${LOG_FILE}" ]]; then
-        log "ℹ️ 设置日志文件属主 ${HOST_UID}:${HOST_GID}"
-        if ! chown "${HOST_UID}:${HOST_GID}" "${LOG_FILE}" 2>/dev/null; then
-            log "⚠️ chown 修改日志文件属主失败，可能是Windows NTFS文件系统不支持该操作，跳过"
-        fi
-    fi
-fi
 
 log "===== logops 环境初始化完成 ====="
