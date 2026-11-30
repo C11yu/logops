@@ -83,11 +83,42 @@ else
     log "📄 已从 .env.example 生成 .env，并写入随机应用密码"
 fi
 
+# 自动幂等填充 HOST_UID、HOST_GID，已有合法数字不覆盖
+fill_uid_gid() {
+    local my_uid
+    my_uid="$(id -u)"
+    local my_gid
+    my_gid="$(id -g)"
+
+    # 处理 HOST_UID
+    if grep -E '^HOST_UID=' "${ENV_FILE}" >/dev/null 2>&1; then
+        local val_uid
+        val_uid=$(grep -E '^HOST_UID=' "${ENV_FILE}" | cut -d'=' -f2)
+        if ! [[ "${val_uid}" =~ ^[0-9]+$ ]]; then
+            log "⚠️ HOST_UID 值【${val_uid}】不是合法数字，自动修正为 ${my_uid}"
+            sed -i "s/^HOST_UID=.*/HOST_UID=${my_uid}/" "${ENV_FILE}"
+        fi
+    else
+        echo "HOST_UID=${my_uid}" >> "${ENV_FILE}"
+    fi
+
+    # 处理 HOST_GID
+    if grep -E '^HOST_GID=' "${ENV_FILE}" >/dev/null 2>&1; then
+        local val_gid
+        val_gid=$(grep -E '^HOST_GID=' "${ENV_FILE}" | cut -d'=' -f2)
+        if ! [[ "${val_gid}" =~ ^[0-9]+$ ]]; then
+            log "⚠️ HOST_GID 值【${val_gid}】不是合法数字，自动修正为 ${my_gid}"
+            sed -i "s/^HOST_GID=.*/HOST_GID=${my_gid}/" "${ENV_FILE}"
+        fi
+    else
+        echo "HOST_GID=${my_gid}" >> "${ENV_FILE}"
+    fi
+}
+fill_uid_gid
+
 # 自动生成10w模拟日志
 LOG_FILE="data/logs/access.log"
 GEN_LOG_SCRIPT="./generate_logs.sh"
-
-# ! -s：文件不存在 或者 文件大小为0
 if [[ ! -s "${LOG_FILE}" ]]; then
     log "📄 日志不存在或为空，准备生成模拟日志"
     if [[ ! -f "${GEN_LOG_SCRIPT}" ]]; then
@@ -104,10 +135,10 @@ else
     log "ℹ️ 已有非空日志，跳过生成"
 fi
 
-# HOST_UID / HOST_GID 日志目录权限适配
-if [[ -f .env ]]; then
+# 读取 env，设置日志文件属主
+if [[ -f "${ENV_FILE}" ]]; then
     set -a
-    source .env
+    source "${ENV_FILE}"
     set +a
 fi
 
@@ -115,24 +146,17 @@ HOST_UID="${HOST_UID:-}"
 HOST_GID="${HOST_GID:-}"
 
 if [[ -z "${HOST_UID}" || -z "${HOST_GID}" ]]; then
-    log "⚠️ HOST_UID / HOST_GID 未配置，跳过日志目录权限设置"
+    log "⚠️ HOST_UID / HOST_GID 未配置，跳过日志文件属主设置"
 else
-    if ! [[ "$HOST_UID" =~ ^[0-9]+$ ]] || ! [[ "$HOST_GID" =~ ^[0-9]+$ ]]; then
+    if ! [[ "${HOST_UID}" =~ ^[0-9]+$ ]] || ! [[ "${HOST_GID}" =~ ^[0-9]+$ ]]; then
         log "❌ HOST_UID 或 HOST_GID 不是合法数字，终止权限配置"
         exit 1
     fi
-
-
-    LOG_DIR="data/logs"
-    log "ℹ️ 设置日志目录属主 ${HOST_UID}:${HOST_GID}"
-    if ! chown -R "${HOST_UID}:${HOST_GID}" "${LOG_DIR}"; then
-        log "❌ chown ${LOG_DIR} 执行失败，请检查文件系统权限"
-        exit 1
-    fi
-
-    LOG_FILE="data/logs/access.log"
     if [[ -f "${LOG_FILE}" ]]; then
-        chown "${HOST_UID}:${HOST_GID}" "${LOG_FILE}"
+        log "ℹ️ 设置日志文件属主 ${HOST_UID}:${HOST_GID}"
+        if ! chown "${HOST_UID}:${HOST_GID}" "${LOG_FILE}" 2>/dev/null; then
+            log "⚠️ chown 修改日志文件属主失败，可能是Windows NTFS文件系统不支持该操作，跳过"
+        fi
     fi
 fi
 
