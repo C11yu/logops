@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # LogOps - 日志分析工具
-# Version: V1.0
-# 功能：环境初始化、参数解析与输入检查
+# Version: V1.1
+# 功能：日志解析、六类指标统计及 CSV/Markdown 报告生成
 
 set -euo pipefail
 
@@ -241,7 +241,7 @@ mkdir -p -- "$OUT" ||
 
 printf 'LogOps / Access Log Analyzer\n\n'
 
-printf '  %-18s %s\n' 'Version' 'V1.0'
+printf '  %-18s %s\n' 'Version' 'V1.1'
 printf '  %-18s %s\n' 'Input log' "$LOG"
 printf '  %-18s %s\n' 'Top N' "$TOP"
 printf '  %-18s %s\n' 'Config source' "$TOP_SOURCE"
@@ -274,10 +274,36 @@ log_info 'Analyzing access logs...'
 
 # Module 10: Log Parsing & Metrics Aggregation
 
+: > "$WORK/date-hour.tsv" || die 'Cannot initialize date-hour data.'
+export LOGOPS_DATE_HOURS="$WORK/date-hour.tsv"
+
 if ! awk -v error_file="$WORK/errors.log" '
 
 # 解析 Nginx Combined 格式
-function parse_log(line,    p,meta,req,resp,dt,tz,offset,minutes) {
+
+# 按公历计算每月天数，兼容闰年
+function logops_month_days(y,m) {
+    if (m == 2)
+        return 28 + ((y%4 == 0 && y%100 != 0) || y%400 == 0)
+    return (m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31
+}
+
+# 北京时间可能跨日、跨月或跨年：保留日期偏移量
+function logops_date_hour(y,m,d,shift,h) {
+    d += shift
+    while (d < 1) {
+        if (--m < 1) { m = 12; y-- }
+        d += logops_month_days(y,m)
+    }
+    while (d > logops_month_days(y,m)) {
+        d -= logops_month_days(y,m)
+        if (++m > 12) { m = 1; y++ }
+    }
+    if (y < 1 || y > 9999) return ""
+    return sprintf("%04d-%02d-%02d %02d:00",y,m,d,h)
+}
+
+function parse_log(line,    p,meta,req,resp,dt,tz,offset,minutes,y,m,d,shift) {
 
     # 兼容 CRLF 换行格式
     sub(/\r$/, "", line)
@@ -339,7 +365,15 @@ function parse_log(line,    p,meta,req,resp,dt,tz,offset,minutes) {
 
     # 转换为北京时间
     minutes = dt[4]*60 + dt[5] - offset + 480
+    # 先保留日期偏移，再对分钟数取模
+    shift = int((minutes - ((minutes % 1440) + 1440) % 1440)/1440)
     minutes = ((minutes % 1440) + 1440) % 1440
+    y = dt[3]+0
+    m = int((index("JanFebMarAprMayJunJulAugSepOctNovDec",dt[2])-1)/3)+1
+    d = dt[1]+0
+    if (y < 1 || d > logops_month_days(y,m)) return 0
+    date_hour = logops_date_hour(y,m,d,shift,int(minutes/60))
+    if (date_hour == "") return 0
 
     # 保存解析结果
     ip = meta[1]
@@ -357,6 +391,9 @@ BEGIN {
 
 {
     # 异常记录不参与指标统计
+    # 兼容 CRLF 和 Nginx Combined + rt=数字（原始日志文件不修改）
+    sub(/\r$/, "", $0)
+    sub(/[[:blank:]]+rt=[0-9]+([.][0-9]+)?[[:blank:]]*$/, "", $0)
     if (!parse_log($0)) {
         invalid++
         next
@@ -385,6 +422,8 @@ BEGIN {
 
     # 指标6：北京时间请求趋势
     hourly[hour]++
+    date_hours[date_hour]++
+    dates[substr(date_hour,1,10)] = 1
 }
 
 END {
@@ -413,10 +452,34 @@ END {
     # 输出完整24小时
     for (h=0;h<24;h++)
         print "hourly",sprintf("%02d",h),hourly[h]+0
+
+    # 每个有有效请求的北京时间日期输出完整24小时
+    for (d in dates)
+        for (h=0;h<24;h++) {
+            key = sprintf("%s %02d:00",d,h)
+            print key,date_hours[key]+0 > ENVIRON["LOGOPS_DATE_HOURS"]
+        }
 }
 
 ' "$LOG" > "$WORK/raw.tsv"; then
     die 'Log parsing or aggregation failed.'
+fi
+
+# 时间序列独立排序，不加入 CSV 的六类指标
+sort -t $'\t' -k1,1 "$WORK/date-hour.tsv" > "$WORK/date-hour-sorted.tsv" ||
+    die 'Cannot sort date-hour data.'
+export LOGOPS_DATE_HOURS="$WORK/date-hour-sorted.tsv"
+
+# 日期小时汇总必须和原有小时分布、总请求数一致
+if ! awk -F '\t' '
+    FNR == NR { if ($1 == "total_requests") total = $3+0; if ($1 == "hourly") hours[$2+0]=$3+0; next }
+    { sums[substr($1,12,2)+0]+=$2; sum+=$2 }
+    END {
+        if (sum+0 != total+0) exit 1
+        for (h=0;h<24;h++) if (sums[h]+0 != hours[h]+0) exit 1
+    }
+' "$WORK/raw.tsv" "$LOGOPS_DATE_HOURS"; then
+    die 'Date-hour metric consistency check failed.'
 fi
 
 # Module 11: Metric Ordering
@@ -754,6 +817,23 @@ END {
             h,hour[h],bar(hour[h],peak)
 
     # 6. 统计口径
+
+    # 日期与小时明细仅写入 Markdown，不改变 CSV 接口
+    print ""
+    print "### Date-hour Trend (UTC+8)"
+    print ""
+    print "Each date with valid requests contains 24 hours; missing hours are zero-filled."
+    print ""
+    print "| Date and hour (UTC+8) | Requests |"
+    print "| --- | ---: |"
+    logops_md_file = ENVIRON["LOGOPS_DATE_HOURS"]
+    while ((logops_read = (getline logops_row < logops_md_file)) > 0) {
+        split(logops_row,logops_fields,"\t")
+        printf "| %s | %s |\n",logops_fields[1],logops_fields[2]
+    }
+    if (logops_read < 0) exit 1
+    close(logops_md_file)
+    print ""
     print "\n## 6. Analysis Rules\n"
 
     print "- Total requests include only records accepted by the Combined log parser."
