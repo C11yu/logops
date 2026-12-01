@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LogOps 日志分析看板</title>
+<!-- 全部为本地资源，不引用在线 CDN、不调用远程 API -->
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <h1>LogOps 日志分析看板</h1>
+    <span class="tag">单 Nginx · 静态托管</span>
+  </div>
+  <div class="meta">
+    <select id="source" title="选择数据源">
+      <option value="sim">模拟日志 access.log</option>
+      <option value="real">真实日志 nginx_access.log</option>
+    </select>
+    <span id="updated">加载中…</span>
+    <button id="btn-reload" type="button">刷新</button>
+  </div>
+</header>
+
+<section class="kpis" id="kpis"></section>
+
+<section class="panel" id="panel-note" hidden>
+  <p class="note" id="note-text"></p>
+</section>
+
+<section class="panel">
+  <h2>请求量 TOP N<small id="topn-hint"></small></h2>
+  <table id="topn">
+    <thead>
+      <tr><th class="w-idx">#</th><th>URL</th><th class="num">请求数</th><th class="num">占比</th></tr>
+    </thead>
+    <tbody><tr><td colspan="4" class="empty">等待数据…</td></tr></tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2>HTTP 状态码分布<small id="status-hint"></small></h2>
+  <div class="groups" id="status-groups"></div>
+  <table id="status">
+    <thead>
+      <tr><th>状态码</th><th>类别</th><th class="num">次数</th><th class="num">占比</th></tr>
+    </thead>
+    <tbody><tr><td colspan="4" class="empty">等待数据…</td></tr></tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2>按小时请求趋势<small>北京时间 UTC+8 · 24 时段汇总</small></h2>
+  <div id="hourly"><div class="empty">等待数据…</div></div>
+  <p class="legend" id="hourly-hint"></p>
+</section>
+
+<section class="panel">
+  <h2>5xx 错误明细<small>比状态码分布更细</small></h2>
+  <table id="err5xx">
+    <thead>
+      <tr><th>5xx 状态码</th><th class="num">次数</th><th class="num">占 5xx 比例</th></tr>
+    </thead>
+    <tbody><tr><td colspan="3" class="empty">无 5xx 记录</td></tr></tbody>
+  </table>
+</section>
+
+<section class="panel">
+  <h2>数据自校验<small>接口约定 5.5</small></h2>
+  <table id="checks">
+    <thead>
+      <tr><th>校验项</th><th class="num">左值</th><th class="num">右值</th><th>结果</th></tr>
+    </thead>
+    <tbody><tr><td colspan="4" class="empty">等待数据…</td></tr></tbody>
+  </table>
+</section>
+
+<footer>
+  数据源：<code id="src-path">data/summary.csv</code> ·
+  格式：<code>metric,dimension,value</code> · 页面与脚本全部本地，无外网依赖
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
