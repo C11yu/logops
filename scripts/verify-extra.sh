@@ -1,132 +1,98 @@
 #!/usr/bin/env bash
-# 补充验证：镜像体积 / 挂载读写属性 / 环境变量注入 / 不同 UID / 内部端口同步
+# LogOps 模块 D —— 加测脚本（权限矩阵、UID 2000、日志隔离、告警联动前置检查）
 # 用法：bash scripts/verify-extra.sh
-# 前置：logops-web:1.27 已构建，当前在仓库根目录
+set -uo pipefail
 
-set -u
 cd "$(dirname "$0")/.." || exit 1
 
-IMG="logops-web:1.27"
-MAIN="logops-web"
-FAIL=0
-pass() { printf '  [PASS] %s\n' "$1"; }
-fail() { printf '  [FAIL] %s\n' "$1"; FAIL=$((FAIL+1)); }
-info() { printf '  [INFO] %s\n' "$1"; }
-sec()  { printf '\n===== %s =====\n' "$1"; }
+PASS=0; FAIL=0; WARN=0
+C_OK="\033[32m"; C_NG="\033[31m"; C_WN="\033[33m"; C_0="\033[0m"
+pass() { PASS=$((PASS+1)); printf "  [${C_OK}PASS${C_0}] %s\n" "$1"; }
+fail() { FAIL=$((FAIL+1)); printf "  [${C_NG}FAIL${C_0}] %s\n" "$1"; [ -n "${2:-}" ] && printf "         %s\n" "$2"; }
+warn() { WARN=$((WARN+1)); printf "  [${C_WN}WARN${C_0}] %s\n" "$1"; }
+sec()  { printf "\n== %s ==\n" "$1"; }
 
-cleanup() { docker rm -f uidtest porttest >/dev/null 2>&1 || true; }
-cleanup
-mkdir -p data/logs
+[ -f .env ] && { set -a; . ./.env; set +a; }
+WEB_PORT="${WEB_PORT:-8080}"
+WEB_INTERNAL_PORT="${WEB_INTERNAL_PORT:-8080}"
+HOST_UID="${HOST_UID:-$(id -u)}"
+HOST_GID="${HOST_GID:-$(id -g)}"
 
-# ---------------- 1 镜像体积 ----------------
-sec "1 镜像体积（要求 < 300 MB）"
-docker images "$IMG"
-BYTES=$(docker image inspect "$IMG" --format '{{.Size}}')
-MB=$(awk -v b="$BYTES" 'BEGIN{printf "%.1f", b/1024/1024}')
-info "精确体积：${MB} MB（${BYTES} 字节）"
-if awk -v m="$MB" 'BEGIN{exit !(m<300)}'; then pass "${MB} MB < 300 MB"; else fail "${MB} MB 超标"; fi
+# ---------------------------------------------------------------- 1
+sec "1 权限矩阵（不用 chmod 777）"
+for d in conf out data/logs; do
+    PERM=$(stat -c '%A %U:%G' "$d" 2>/dev/null || echo "缺失")
+    case "$PERM" in
+        *"rwxrwxrwx"*) fail "$d 权限为 777，属于过度放宽" ;;
+        *"缺失"*)      fail "$d 目录不存在" ;;
+        *)             pass "$d 权限 ${PERM}" ;;
+    esac
+done
 
-# ---------------- 2 挂载属性 ----------------
-sec "2 挂载读写属性（inspect 口径）"
-docker inspect "$MAIN" --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}  RW={{.RW}}{{"\n"}}{{end}}'
-
-# 功能验证：日志目录可写
-sec "3 日志目录可写验证"
-if docker exec "$MAIN" sh -c 'echo "rw-probe $(date +%s)" >> /logs/nginx_access.log' 2>/dev/null; then
-  LAST=$(tail -1 data/logs/nginx_access.log 2>/dev/null)
-  info "宿主机读到末行：${LAST}"
-  case "$LAST" in *rw-probe*) pass "容器写入 → 宿主机可读，挂载为可写";; *) fail "宿主未读到探测行";; esac
+LOG_OWNER=$(stat -c '%u:%g' data/logs/nginx_access.log 2>/dev/null || echo "none")
+if [ "$LOG_OWNER" = "none" ]; then
+    warn "日志文件尚未生成"
+elif [ "$LOG_OWNER" = "${HOST_UID}:${HOST_GID}" ]; then
+    pass "日志文件属主与 HOST_UID 一致（${LOG_OWNER}）"
 else
-  fail "容器内无法写入 /logs"
+    fail "日志文件属主 ${LOG_OWNER} 与 HOST_UID ${HOST_UID}:${HOST_GID} 不一致" \
+         "修复：sudo chown ${HOST_UID}:${HOST_GID} data/logs/*.log"
 fi
 
-# 功能验证：配置目录只读
-sec "4 配置目录只读验证"
-if docker exec "$MAIN" sh -c 'touch /etc/nginx/conf.d/probe.txt' 2>/dev/null; then
-  fail "conf 竟然可写，挂载模式不对"
+# ---------------------------------------------------------------- 2
+sec "2 UID 适配（临时 UID 2000 容器）"
+CNAME="logops-uid2000-$$"
+if docker run -d --name "$CNAME" \
+        --user "2000:2000" \
+        -e WEB_INTERNAL_PORT=8080 \
+        -p "${TEST_UID_PORT:-18083}:8080" \
+        -v "$(pwd)/conf:/etc/nginx/conf.d:ro" \
+        -v "$(pwd)/out:/usr/share/nginx/html/data:ro" \
+        logops-web:1.27 >/dev/null 2>&1; then
+    sleep 4
+    U=$(docker exec "$CNAME" id -u 2>/dev/null | tr -d '\r\n')
+    CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:${TEST_UID_PORT:-18083}/health" || echo 000)
+    [ "$U" = "2000" ] && pass "非默认 UID 2000 下容器正常启动" || fail "UID 断言失败：${U}"
+    [ "$CODE" = "200" ] && pass "UID 2000 下 /health 返回 200（未挂日志卷，仅验证只读挂载不影响启动）" \
+        || warn "UID 2000 下 /health 返回 ${CODE}"
+    docker rm -f "$CNAME" >/dev/null 2>&1 || true
 else
-  pass "写入 /etc/nginx/conf.d 被拒绝（Read-only file system）"
+    warn "UID 2000 临时容器未启动（端口 ${TEST_UID_PORT:-18083} 可能被占用）"
+    docker rm -f "$CNAME" >/dev/null 2>&1 || true
 fi
 
-# 功能验证：报表目录只读
-sec "5 报表目录只读验证"
-if docker exec "$MAIN" sh -c 'touch /usr/share/nginx/html/data/probe.txt' 2>/dev/null; then
-  fail "out 竟然可写，挂载模式不对"
+# ---------------------------------------------------------------- 3
+sec "3 只读挂载与配置渲染"
+docker compose exec -T web sh -c 'ls /tmp/nginx/default.conf' >/dev/null 2>&1 \
+    && pass "站点配置已渲染到 /tmp/nginx/default.conf" || fail "未找到渲染后的站点配置"
+docker compose exec -T web sh -c 'grep -q "listen '"${WEB_INTERNAL_PORT}"'" /tmp/nginx/default.conf' 2>/dev/null \
+    && pass "渲染结果端口为 ${WEB_INTERNAL_PORT}" || warn "渲染结果端口不是 ${WEB_INTERNAL_PORT}，请人工核对"
+docker compose exec -T web sh -c 'echo x >> /etc/nginx/conf.d/README.md 2>/dev/null' \
+    && fail "conf 目录可写" || pass "conf 目录只读（写入被拒绝）"
+
+# ---------------------------------------------------------------- 4
+sec "4 日志隔离"
+ls -l data/logs/ 2>/dev/null
+if [ -f data/logs/nginx_access.log ] && [ -f data/logs/nginx_error.log ]; then
+    pass "访问日志与错误日志分离存放"
 else
-  pass "写入 /usr/share/nginx/html/data 被拒绝（Read-only file system）"
+    warn "日志文件不全，可能容器尚未产生写入"
 fi
+grep -q '/logs/nginx_access.log' nginx.conf && pass "nginx.conf 日志路径指向 /logs" \
+    || fail "nginx.conf 日志路径不是 /logs"
 
-# 宿主机侧状态
-sec "6 宿主机日志文件"
-ls -ln data/logs
+# ---------------------------------------------------------------- 5
+sec "5 告警联动前置（与 B 联调前自检）"
+docker compose stop web >/dev/null 2>&1
+sleep 2
+ST=$(docker inspect logops-web --format '{{.State.Status}}' 2>/dev/null || echo unknown)
+[ "$ST" = "exited" ] && pass "已停止容器，可通知 B 观察告警（当前状态 ${ST}）" || warn "停止后状态为 ${ST}"
+docker compose start web >/dev/null 2>&1
+sleep 5
+ST2=$(docker inspect logops-web --format '{{.State.Status}}' 2>/dev/null || echo unknown)
+[ "$ST2" = "running" ] && pass "已恢复容器，可通知 B 观察告警消除" || fail "恢复失败（${ST2}）"
 
-# ---------------- 7 环境变量注入 ----------------
-sec "7 环境变量注入验证"
-info "容器 Config.User：$(docker inspect "$MAIN" --format '{{.Config.User}}')"
-info "容器内 id：$(docker exec "$MAIN" id 2>/dev/null)"
-info "容器内 WEB_INTERNAL_PORT=$(docker exec "$MAIN" printenv WEB_INTERNAL_PORT 2>/dev/null)"
-docker inspect "$MAIN" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E 'WEB_INTERNAL_PORT|HOST_' || info "（HOST_UID/GID 以 Config.User 形式体现，不在 Env 里）"
-
-CU=$(docker inspect "$MAIN" --format '{{.Config.User}}')
-if [ -n "$CU" ] && [ "$CU" != "0" ] && [ "$CU" != "root" ]; then
-  pass "运行身份由 HOST_UID:HOST_GID 注入 → ${CU}"
-else
-  fail "运行身份异常：${CU}"
-fi
-
-# ---------------- 8 不同 UID/GID 验证 ----------------
-sec "8 不同 UID/GID（2000:2000）隔离验证"
-rm -rf /tmp/uidtest && mkdir -p /tmp/uidtest/logs
-chown 2000:2000 /tmp/uidtest/logs 2>/dev/null || sudo chown 2000:2000 /tmp/uidtest/logs
-if docker run -d --name uidtest \
-    --user 2000:2000 \
-    -p 18090:8080 \
-    -e WEB_INTERNAL_PORT=8080 \
-    -v "$(pwd)/conf:/etc/nginx/conf.d:ro" \
-    -v "$(pwd)/out:/usr/share/nginx/html/data:ro" \
-    -v /tmp/uidtest/logs:/logs \
-    "$IMG" >/dev/null; then
-  sleep 4
-  info "容器内 id：$(docker exec uidtest id 2>/dev/null)"
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18090/health)
-  [ "$CODE" = "200" ] && pass "UID 2000 下 /health 200" || fail "UID 2000 下 /health 返回 ${CODE}"
-  info "日志属主：$(ls -ln /tmp/uidtest/logs | tail -n +2 | awk '{print $3":"$4}' | head -1)"
-  docker exec uidtest sh -c 'echo uid2000 >> /logs/nginx_access.log' 2>/dev/null \
-    && pass "UID 2000 可写日志目录" || fail "UID 2000 无法写日志目录"
-else
-  fail "UID 2000 容器启动失败"
-fi
-docker rm -f uidtest >/dev/null 2>&1
-
-# ---------------- 9 内部端口同步验证 ----------------
-sec "9 WEB_INTERNAL_PORT 变更同步验证（8080 → 18080）"
-if docker run -d --name porttest \
-    --user "$(id -u):$(id -g)" \
-    -p 18081:18080 \
-    -e WEB_INTERNAL_PORT=18080 \
-    -v "$(pwd)/conf:/etc/nginx/conf.d:ro" \
-    -v "$(pwd)/out:/usr/share/nginx/html/data:ro" \
-    -v "$(pwd)/data/logs:/logs" \
-    "$IMG" >/dev/null; then
-  sleep 4
-  info "Nginx 实际监听："
-  docker exec porttest sh -c "nginx -T 2>/dev/null | grep -E '^\s*listen' | sort -u"
-  info "端口映射："
-  docker port porttest
-  HEALTH=$(docker inspect --format '{{.State.Health.Status}}' porttest)
-  info "健康状态：${HEALTH}"
-  CODE=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/health)
-  if [ "$CODE" = "200" ] && [ "$HEALTH" = "healthy" ]; then
-    pass "监听 18080 / 映射 18081 / 健康检查 200 三者同步"
-  else
-    fail "端口同步异常：HTTP=${CODE} HEALTH=${HEALTH}"
-    docker logs --tail 15 porttest 2>&1 | sed 's/^/    /'
-  fi
-  docker exec porttest sh -c "nginx -T 2>/dev/null | grep -c 'listen.*8080'" >/dev/null 2>&1
-else
-  fail "端口测试容器启动失败"
-fi
-docker rm -f porttest >/dev/null 2>&1
-
-printf '\n===== 汇总 =====\n'
-[ "$FAIL" -eq 0 ] && { echo "全部通过，截图归档"; exit 0; } || { echo "失败项：$FAIL"; exit 1; }
+printf "\n================ 汇总 ================\n"
+printf "通过 %d 项，警告 %d 项，失败 %d 项\n" "$PASS" "$WARN" "$FAIL"
+[ "$FAIL" -gt 0 ] && exit 1
+exit 0

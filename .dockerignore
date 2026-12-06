@@ -1,11 +1,10 @@
-# 构建上下文排除项
 .git
 .gitignore
-*.zip
-*.tar
-data/logs/*.log
-data/logs/access.log
 .env
-.env.test
-*.md
+.bak
+*.log
+data/logs/*
+out
+docs
 scripts
+README-PACKAGE.md

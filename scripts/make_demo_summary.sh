@@ -1,53 +1,51 @@
-#!/bin/sh
-# 生成一份符合接口约定（metric,dimension,value）的演示用 summary.csv
-# 用途：C 尚未产出真实结果时，用于看板联调与截图；不是正式统计结果
-# 用法：bash scripts/make_demo_summary.sh [输出路径]   默认 out/summary.csv
-set -eu
+#!/usr/bin/env bash
+# 生成演示用统计结果 out/demo/summary.csv（三列 metric,dimension,value）
+# 与真实结果 out/real/summary.csv 隔离，互不覆盖
+set -euo pipefail
+cd "$(dirname "$0")/.." || exit 1
+mkdir -p out/demo
 
-OUT="${1:-out/summary.csv}"
-mkdir -p "$(dirname "$OUT")"
+python3 - <<'PY'
+import random, os
+random.seed(20261206)
 
-awk 'BEGIN {
-  total = 100000;
-  print "metric,dimension,value";
-  print "total_requests,all," total;
-  print "unique_ips,all,4820";
+TOTAL = 100000
+OUT = "out/demo/summary.csv"
 
-  n = split("/,/index.html,/api/search,/api/detail,/login,/static/app.js,/static/style.css,/favicon.ico", u, ",");
-  c[1]=32000; c[2]=21000; c[3]=18000; c[4]=11000; c[5]=8000; c[6]=5000; c[7]=3000; c[8]=2000;
-  for (i = 1; i <= n; i++) printf "top_url,%s,%d\n", u[i], c[i];
+# 24 小时权重（工作时段高、凌晨低）
+w = [6,4,3,3,4,7,14,26,42,52,58,55,46,50,56,60,58,50,42,36,28,20,13,8]
+s = sum(w)
+hourly = [int(TOTAL * x / s) for x in w]
+hourly[-1] += TOTAL - sum(hourly)
 
-  s[1]=200; v[1]=95000;
-  s[2]=304; v[2]=2000;
-  s[3]=404; v[3]=1000;
-  s[4]=500; v[4]=1500;
-  s[5]=502; v[5]=500;
-  for (i = 1; i <= 5; i++) printf "status_code,%d,%d\n", s[i], v[i];
+# 5 个状态码，合计等于总数
+code_ratio = [(200, 0.902), (304, 0.052), (404, 0.031), (500, 0.011), (502, 0.004)]
+status = [[c, int(TOTAL * r)] for c, r in code_ratio]
+status[-1][1] += TOTAL - sum(v for _, v in status)
 
-  print "error_5xx,500,1500";
-  print "error_5xx,502,500";
+top = [
+    ("/api/logs", 28410), ("/api/stats", 19655), ("/", 14208),
+    ("/static/app.js", 9877), ("/static/style.css", 8210),
+    ("/health", 0), ("/api/alert", 5104), ("/favicon.ico", 4211),
+]
+top = [(u, n) for u, n in top if n > 0]
 
-  split("3200 2600 2000 1600 1500 2000 3600 5200 6800 7200 6000 5600 5200 4800 4600 5000 5800 6400 6600 6100 5400 4600 4000 3600", w, " ");
-  sum = 0;
-  for (i = 1; i <= 24; i++) sum += w[i];
-  acc = 0;
-  for (i = 1; i <= 24; i++) {
-    val = int(w[i] / sum * total);
-    if (i == 24) val = total - acc;
-    acc += val;
-    printf "hourly,%02d,%d\n", i - 1, val;
-  }
-}' > "$OUT"
+rows = ["metric,dimension,value"]
+rows.append("total_requests,all,%d" % TOTAL)
+rows.append("unique_ips,all,%d" % 3721)
+for u, n in top:
+    rows.append("top_url,%s,%d" % (u, n))
+for c, n in status:
+    rows.append("status_code,%d,%d" % (c, n))
+rows.append("error_5xx,500,%d" % dict(status)[500])
+rows.append("error_5xx,502,%d" % dict(status)[502])
+for h in range(24):
+    rows.append("hourly,%02d,%d" % (h, hourly[h]))
 
-echo "已生成演示数据：$OUT"
-awk -F, 'NR>1 { s[$1","$2]+=$3; t[$1]+=$3 } END {
-  st=0; ho=0; e5=0; f5=0;
-  for (k in s) {
-    split(k, p, ",");
-    if (p[1] == "status_code") st += s[k];
-    if (p[1] == "status_code" && p[2] >= 500 && p[2] < 600) f5 += s[k];
-    if (p[1] == "hourly") ho += s[k];
-    if (p[1] == "error_5xx") e5 += s[k];
-  }
-  printf "自校验：status=%d hourly=%d total=%d | 5xx明细=%d 状态码5xx=%d\n", st, ho, t["total_requests"], e5, f5;
-}' "$OUT"
+os.makedirs("out/demo", exist_ok=True)
+with open(OUT, "w", encoding="utf-8", newline="") as f:
+    f.write("\n".join(rows) + "\n")
+
+print("已生成 %s" % OUT)
+print("校验：total=%d  sum(hourly)=%d  sum(status)=%d" % (TOTAL, sum(hourly), sum(v for _, v in status)))
+PY

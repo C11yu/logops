@@ -1,26 +1,34 @@
-# conf/ 目录约定（只读挂载到容器 /etc/nginx/conf.d）
+# conf/ 目录说明
 
-本目录**不参与端口与 server 块定义**，站点配置由 `templates/default.conf.tpl` 渲染生成，端口来自 `WEB_INTERNAL_PORT`。
+本目录以 **只读** 方式挂载到容器的 `/etc/nginx/conf.d`，容器内无法写入。
 
-## 可以放什么
+## 文件
 
-只放**片段级**配置，由主配置以 `include /tmp/nginx/conf/conf.d/*.conf` 引入：
+| 文件 | 作用 |
+|---|---|
+| `default.conf.template` | 站点配置模板，含端口占位符 `__WEB_INTERNAL_PORT__` |
+| `README.md` | 本说明 |
 
-- `map` 块（例如自定义缓存策略映射）
-- `upstream` 定义（当前单容器不需要）
-- 额外的 `log_format`
+## 端口注入机制
 
-## 不要放什么
+`default.conf.template` 里的 `__WEB_INTERNAL_PORT__` 在容器启动时由 `entrypoint.sh` 用 `envsubst` 替换，
+渲染结果写入容器内 `/tmp/nginx/default.conf`，再由 `nginx.conf` 的 `include /tmp/nginx/default.conf;` 加载。
 
-- 任何 `server { listen ... }` 块：会和渲染出的默认 server 抢同一端口，启动即报 `duplicate listen`。
-- 任何需要容器写入的文件：本目录是只读挂载，容器只会**复制**其中的 `*.conf` 到 `/tmp/nginx/conf/conf.d/`，不会原地写入。
+因为 `conf/` 是只读挂载，渲染结果**不能**直接写回本目录，这是刻意设计：
+配置源对外只读，运行产物落在容器临时目录，两者分离。
 
-## 为什么这样设计
+## 修改配置后如何生效
 
-`conf/` 必须保持只读（方案第 4.2 节），而 Nginx 配置又需要按端口动态生成。折中方式：
+```bash
+# 宿主机改了 conf/default.conf.template 之后
+docker compose restart web
+```
 
-1. 模板随镜像走（`/etc/nginx/templates/`）；
-2. 容器启动时由 `entrypoint.sh` 用 busybox `sed` 渲染到 `/tmp/nginx/conf/`（任意非 root UID 可写）；
-3. `conf/` 里的片段被复制到 `/tmp/nginx/conf/conf.d/` 后一起引入。
+`restart` 会重新执行 entrypoint，重新渲染模板。`nginx -s reload` 不会重渲染模板，改了不生效。
 
-这样既保证宿主机 `conf/` 全程只读，也不影响端口变量生效。
+## 注意事项
+
+- 文件名必须以 `.template` 结尾，不能叫 `.conf`。`nginx.conf` 不会去 include 本目录，
+  若误存成 `.conf` 也不会被自动加载，但会误导排查。
+- 不要在本目录放日志、证书私钥等需要写入或保密的文件。
+- 站点根、日志路径等结构性内容写在 `nginx.conf` 与 `compose.yml` 里，不在本目录改。

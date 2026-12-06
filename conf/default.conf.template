@@ -1,0 +1,35 @@
+server {
+    # 端口占位符由 entrypoint.sh 用 envsubst 替换
+    listen __WEB_INTERNAL_PORT__ default_server;
+    server_name _;
+
+    root  /usr/share/nginx/html;
+    index index.html;
+    charset utf-8;
+
+    # 健康检查：不写访问日志，避免 30 秒一条把统计口径刷虚
+    location = /health {
+        access_log off;
+        add_header Content-Type text/plain;
+        return 200 "ok\n";
+    }
+
+    # 统计结果 CSV（C 产出，只读挂载到 /usr/share/nginx/html/data）
+    location /data/ {
+        default_type text/csv;
+        add_header Cache-Control "no-store, no-cache, must-revalidate";
+        add_header Access-Control-Allow-Origin "*";
+        try_files $uri =404;
+    }
+
+    # 看板首页
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # 拦截告警日志、配置、脚本等非看板文件
+    location ~* \.(log|bak|sh|conf|template|md)$ {
+        deny all;
+        return 403;
+    }
+}
