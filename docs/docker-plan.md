@@ -65,7 +65,7 @@ logops/
 
 ---
 
-## 3. compose.yml（定稿）
+## 3. compose.yml
 
 ```yaml
 name: logops
