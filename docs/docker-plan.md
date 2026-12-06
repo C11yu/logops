@@ -1,6 +1,5 @@
-# LogOps 模块 D 技术方案（Week 3 定稿）
+# LogOps 模块 D 技术方案
 
-> 模块负责人：陈函玉（D）
 > 分支：`feature/week3-docker`
 > 对应里程碑：M4 —— 稳定的 Compose 部署、数据持久化、静态看板、可接入 `deploy.sh`
 > 本文档替代 Week 2 版本；架构沿用 v2.2 接口约定，Week 3 只增补部署、离线镜像、跨环境配置与故障记录。
