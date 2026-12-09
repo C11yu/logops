@@ -1,6 +1,5 @@
 # LogOps · D 模块技术方案（M4 交付版）
 
-> 模块负责人：陈函玉（D）
 > 分支：`feature/week3-docker`
 > 里程碑：M4 —— Compose 编排、非 root 运行、数据持久化、静态看板、HTTP 暴露面收敛、健康检查与日志轮转
 > 对齐：《LogOps 模块接口约定》v2.2；公共文件（`README.md`、`.env.example`、`.gitignore`、`docs/interface-contract.md`、组长 `deploy.sh`）不在本分支修改。
@@ -20,7 +19,7 @@
 
 Week 1 的 Flask 后端已整体下线：看板只需要读 CSV，不需要服务端渲染，单容器省去进程管理与跨容器网络。
 
-**服务与容器命名（全组统一，勿改）**
+**服务与容器命名**
 
 | 项 | 值 |
 | --- | --- |
