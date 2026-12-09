@@ -1,4 +1,4 @@
-# 单 Nginx 容器（第二周交付版）
+# 单 Nginx 容器（M4 交付版）
 # 固定版本、运行期注入非 root 身份、内部端口模板化、构建期不联网
 # 构建：docker build -t logops-web:1.27 .
 
