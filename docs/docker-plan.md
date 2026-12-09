@@ -312,5 +312,3 @@ CSV 路径与生成方（C 侧产出，D 只负责只读提供）：
 | 本地联调 CSV 是否入库 | 待组长拍板；`.gitignore` 由 A 维护，D 不追加规则 |
 | 镜像 digest 完整值 | 待补录 `docker inspect --format '{{index .RepoDigests 0}}' nginx:1.27-alpine` |
 | 分支 push / PR | 待完成；PR 描述附变更清单、公共文件未覆盖声明、M4 测试记录与白名单回归结果 |
-
-> （注：部分内容由豆包 AI 生成）
