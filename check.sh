@@ -1,88 +1,154 @@
 #!/usr/bin/env bash
-set -euo pipefail
+
+# 先切到脚本所在目录
 cd "$(dirname "$0")"
 
+# 日志输出
+log_err() {
+    printf '[%s] CHECK: %s\n' "$(date +%T)" "$*" >&2
+}
+
+# 依赖检查
+need() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        log_err "缺少依赖：$1，请先安装"
+        exit 2
+    fi
+}
+
+# 帮助文档
 show_help() {
 cat <<EOF
 用法：
-    $0            执行系统巡检
-    $0 --help     查看帮助
+    $0          执行系统巡检
+    $0 --help   查看帮助
 
-巡检项：磁盘使用率｜内存使用率｜compose web容器状态｜Web /health健康接口
+巡检项：磁盘使用率 | 内存使用率 | compose web 容器状态 | Web /health 健康接口
 异常告警写入 out/alert.log；正常不输出告警文件
+
 退出码：
     0 全部巡检正常
     1 巡检发现异常
-    2 传入非法参数
+    2 传入非法参数 / 配置错误
 EOF
 }
 
-# 参数解析
+# ========== 参数解析 ==========
 if [[ $# -gt 0 ]]; then
-    case "$1" in
-        --help)
-            show_help
-            exit 0
-            ;;
-        *)
-            echo "❌ 参数错误"
-            exit 2
-            ;;
-    esac
+    if [[ $# -eq 1 && "$1" == "--help" ]]; then
+        show_help
+        exit 0
+    else
+        log_err "参数错误"
+        show_help
+        exit 2
+    fi
 fi
 
-log_err(){
-    printf '[%s] CHECK: %s\n' "$(date +%T)" "$*" >&2
+# ========== 加载 .env ==========
+if [[ ! -f ".env" ]]; then
+    log_err "错误：缺少 .env，请先运行 ./init.sh"
+    exit 2
+fi
+source .env
+
+# 加载完成之后再开启严格模式
+set -euo pipefail
+
+# 校验数字百分比
+check_num_percent() {
+    local name="$1"
+    local val="$2"
+    if ! [[ "$val" =~ ^[0-9]+$ ]] || (( val < 1 || val > 100 )); then
+        log_err "错误：${name} 不是合法百分比 (1~100)"
+        exit 2
+    fi
 }
+
+# 校验端口
+check_port() {
+    local val="$1"
+    if ! [[ "$val" =~ ^[0-9]+$ ]] || (( val < 1 || val > 65535 )); then
+        log_err "错误：WEB_PORT 不是合法端口"
+        exit 2
+    fi
+}
+
+# 必填变量校验
+if [[ -z "${WEB_PORT:-}" ]]; then
+    log_err "错误：WEB_PORT variable is not set"
+    exit 2
+fi
+if [[ -z "${DISK_THRESHOLD:-}" ]]; then
+    log_err "错误：DISK_THRESHOLD variable is not set"
+    exit 2
+fi
+if [[ -z "${MEM_THRESHOLD:-}" ]]; then
+    log_err "错误：MEM_THRESHOLD variable is not set"
+    exit 2
+fi
+
+# 合法性校验
+check_num_percent "DISK_THRESHOLD" "${DISK_THRESHOLD}"
+check_num_percent "MEM_THRESHOLD" "${MEM_THRESHOLD}"
+check_port "${WEB_PORT}"
+
+# 依赖校验
+need curl
+need docker
+need awk
 
 ALERT_FILE="./out/alert.log"
 RET_CODE=0
 
-# 加载环境配置
-if [[ ! -f ".env" ]]; then
-    log_err "错误：缺少.env，请先运行 ./init.sh"
+# 保证 out 目录存在
+mkdir -p ./out
+
+# 1. 磁盘使用率（根分区 /）
+disk_usage=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
+# disk_usage=80   # 模拟磁盘使用率80%，测试时取消注释
+if (( disk_usage > DISK_THRESHOLD )); then
+    msg="磁盘告警：当前 ${disk_usage}%，阈值 ${DISK_THRESHOLD}%"
+    log_err "${msg}"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
+    RET_CODE=1
+fi
+
+# 2. 内存使用率
+mem_total=$(free -b | awk '/^Mem:/ {print $2}')
+mem_avail=$(free -b | awk '/^Mem:/ {print $7}')
+mem_usage=$(( (mem_total - mem_avail) * 100 / mem_total ))
+if (( mem_usage > MEM_THRESHOLD )); then
+    msg="内存告警：当前 ${mem_usage}%，阈值 ${MEM_THRESHOLD}%"
+    log_err "${msg}"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
+    RET_CODE=1
+fi
+
+# 3. compose web 服务状态检查
+web_running=$(docker compose ps --format "{{.Service}}|{{.State}}" --no-trunc 2>/dev/null | awk -F'|' '$1=="web" {print $2; exit}')
+if [[ "${web_running}" != "running" ]]; then
+    msg="容器告警：web 服务不在 running 状态"
+    log_err "${msg}"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
+    RET_CODE=1
+fi
+
+# 4. /health 健康接口，增加超时
+http_code=0
+if ! http_code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 "http://127.0.0.1:${WEB_PORT}/health"); then
+    # curl 本身执行失败（连不上、超时）
+    log_err "告警：/health 接口无法连接"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] /health 接口无法连接" >> "${ALERT_FILE}"
+    RET_CODE=1
+elif [[ "${http_code}" != "200" ]]; then
+    # 连上了但是状态码不是 200
+    log_err "告警：/health 返回码 ${http_code}"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] /health 返回码 ${http_code}" >> "${ALERT_FILE}"
+    RET_CODE=1
+fi
+
+if [[ "${RET_CODE}" -eq 1 ]]; then
     exit 1
 fi
-# shellcheck source=.env
-source .env
-
-# 阈值兜底默认值
-DISK_THRESHOLD=${DISK_THRESHOLD:-80}
-MEM_THRESHOLD=${MEM_THRESHOLD:-90}
-WEB_INTERNAL_PORT=${WEB_INTERNAL_PORT:-8080}
-
-# ①磁盘使用率检查 /
-disk_usage=$(df -P / | awk 'NR==2{gsub(/%/,"",$5);print $5}')
-if [[ "${disk_usage}" -gt "${DISK_THRESHOLD}" ]];then
-    msg="磁盘告警：当前${disk_usage}%，阈值${DISK_THRESHOLD}%"
-    log_err "${msg}"
-    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
-    RET_CODE=1
-fi
-
-# ②内存使用率检查
-mem_usage=$(free | awk '/Mem:/{printf "%d", $3/$2*100}')
-if [[ "${mem_usage}" -gt "${MEM_THRESHOLD}" ]];then
-    msg="内存告警：当前${mem_usage}%，阈值${MEM_THRESHOLD}%"
-    log_err "${msg}"
-    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
-    RET_CODE=1
-fi
-
-# ③compose web容器运行状态检查
-if ! docker compose ps --status running | grep -q "web";then
-    msg="容器告警：web服务不在running状态"
-    log_err "${msg}"
-    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
-    RET_CODE=1
-fi
-
-# ④web /health健康接口检测
-if ! curl -fs "http://127.0.0.1:${WEB_INTERNAL_PORT}/health" >/dev/null 2>&1;then
-    msg="接口告警：http://127.0.0.1:${WEB_INTERNAL_PORT}/health 访问失败"
-    log_err "${msg}"
-    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
-    RET_CODE=1
-fi
-
-exit ${RET_CODE}
+exit 0

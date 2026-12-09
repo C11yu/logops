@@ -66,23 +66,47 @@ for dir in "${DIR_LIST[@]}"; do
     fi
 done
 
-# 生成 .env 配置文件（幂等，不覆盖已有文件，不改动公共 .env.example）
 ENV_FILE="./.env"
 ENV_TPL="./.env.example"
-if [[ -f "${ENV_FILE}" ]]; then
-    log "✅ .env 文件已存在，跳过生成（不会覆盖原有配置）"
-else
+
+# 初次生成 .env 模板
+if [[ ! -f "${ENV_FILE}" ]]; then
     if [[ ! -f "${ENV_TPL}" ]]; then
         log "❌ 模板文件 .env.example 不存在"
         exit 1
     fi
     cp "${ENV_TPL}" "${ENV_FILE}"
-    RAND_PASS="$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
-    sed -i "s/^APP_PASSWORD=.*/APP_PASSWORD=${RAND_PASS}/" "${ENV_FILE}"
-    log "📄 已从 .env.example 生成 .env，并写入随机应用密码"
+    log "📄 已从 .env.example 生成 .env"
 fi
 
-# 自动幂等填充 HOST_UID、HOST_GID，已有合法数字不覆盖
+# 补齐 .env.example 中缺失的变量
+while IFS= read -r line; do
+    [[ $line =~ ^# || -z $line ]] && continue
+    key="${line%%=*}"
+    if ! grep -E "^${key}=" "${ENV_FILE}" >/dev/null 2>&1; then
+        echo "$line" >> "${ENV_FILE}"
+        log "ℹ️ 补充公共变量 ${key}"
+    fi
+done < "${ENV_TPL}"
+
+
+# 统一处理 APP_PASSWORD：空/缺失才生成，已有非空保留
+if grep -E '^APP_PASSWORD=' "${ENV_FILE}" >/dev/null 2>&1; then
+    pass_val=$(grep -E '^APP_PASSWORD=' "${ENV_FILE}" | cut -d'=' -f2)
+    if [[ -z "${pass_val}" ]]; then
+        RAND_PASS="$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
+        sed -i "s/^APP_PASSWORD=.*/APP_PASSWORD=${RAND_PASS}/" "${ENV_FILE}"
+        log "ℹ️ APP_PASSWORD 为空，已生成新密码"
+    else
+        log "✅ APP_PASSWORD 已存在且非空，保留原值"
+    fi
+else
+    RAND_PASS="$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
+    echo "APP_PASSWORD=${RAND_PASS}" >> "${ENV_FILE}"
+    log "ℹ️ APP_PASSWORD 不存在，追加生成新密码"
+fi
+
+# 填充 HOST_UID / HOST_GID，禁止 UID=0
 fill_uid_gid() {
     local my_uid
     my_uid="$(id -u)"
@@ -98,6 +122,14 @@ fill_uid_gid() {
         fi
     else
         echo "HOST_UID=${my_uid}" >> "${ENV_FILE}"
+        val_uid="${my_uid}"
+    fi
+
+    # 核心校验：禁止 UID=0
+    val_uid=$(grep -E '^HOST_UID=' "${ENV_FILE}" | cut -d'=' -f2)
+    if [[ "${val_uid}" == "0" ]]; then
+        log "❌ 不允许使用 UID=0（root）运行业务，请更换普通用户"
+        exit 1
     fi
 
     if grep -E '^HOST_GID=' "${ENV_FILE}" >/dev/null 2>&1; then
@@ -113,7 +145,7 @@ fill_uid_gid() {
 }
 fill_uid_gid
 
-# WEB_INTERNAL_PORT 补全 + 合法性校验，不修改 .env.example，仅操作本地 .env
+# WEB_INTERNAL_PORT 补全 + 合法性校验
 fill_web_internal_port(){
     local PORT_DEFAULT="8080"
     local re_port='^[0-9]+$'
@@ -133,7 +165,11 @@ fill_web_internal_port(){
 }
 fill_web_internal_port
 
-# 自动生成10w模拟日志
+# 权限加固：.env 仅属主可读可写
+chmod 600 "${ENV_FILE}"
+log "🔒 .env 权限已设置为 600"
+
+# 自动生成模拟日志
 LOG_FILE="data/logs/access.log"
 GEN_LOG_SCRIPT="./generate_logs.sh"
 if [[ ! -s "${LOG_FILE}" ]]; then
@@ -152,3 +188,4 @@ else
 fi
 
 log "===== logops 环境初始化完成 ====="
+
