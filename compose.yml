@@ -10,16 +10,16 @@ services:
     restart: unless-stopped
 
     # 非 root：运行期把宿主机身份注入容器，镜像内不写死用户
-    user: "${HOST_UID}:${HOST_GID}"
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
 
     ports:
       # 宿主机端口 : 容器内部监听端口，两者都来自 .env
-      - "${WEB_PORT}:${WEB_INTERNAL_PORT}"
+      - "${WEB_PORT:-8080}:${WEB_INTERNAL_PORT:-8080}"
 
     environment:
       TZ: Asia/Shanghai
       # 入口脚本据此渲染 Nginx 配置，HEALTHCHECK 也读它
-      WEB_INTERNAL_PORT: "${WEB_INTERNAL_PORT}"
+      WEB_INTERNAL_PORT: "${WEB_INTERNAL_PORT:-8080}"
       # 组内已统一变量，本周仅透传，供后续阶段使用
       TOP_N: "${TOP_N:-10}"
       DISK_THRESHOLD: "${DISK_THRESHOLD:-80}"
