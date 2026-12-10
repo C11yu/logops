@@ -1,8 +1,8 @@
 # LogOps · D 模块技术方案（M4 交付版）
 
-> 分支：`feature/week3-docker`
+> 交付分支：`release/m4-docker`（PR #6）
 > 里程碑：M4 —— Compose 编排、非 root 运行、数据持久化、静态看板、HTTP 暴露面收敛、健康检查与日志轮转
-> 对齐：《LogOps 模块接口约定》v2.2；公共文件（`README.md`、`.env.example`、`.gitignore`、`docs/interface-contract.md`、组长 `deploy.sh`）不在本分支修改。
+> 对齐：《LogOps 模块接口约定》v3.0；公共文件（`README.md`、`.env.example`、`.gitignore`、`docs/interface-contract.md`、组长 `deploy.sh`）不在本分支修改。
 
 ---
 
@@ -32,11 +32,11 @@ Week 1 的 Flask 后端已整体下线：看板只需要读 CSV，不需要服�
 
 ## 2. 分支边界与公共文件
 
-- 只在 `feature/week3-docker` 开发，经 PR 由 A 合入 `main`。
+- D 模块通过 `release/m4-docker` 分支提交 PR #6，由 A（组长）审核后合并至 `main`。
 - **不修改**：`.env.example`、`docs/interface-contract.md`、`README.md`、`.gitignore`、组长 `deploy.sh`。
 - **不提交**：`.env`、`data/logs/*.log`、本地联调用的 `out/*.csv`、截图。
 - C 模块的 `analyze.sh`（日志分析、生成 `report.md`/`summary.csv`）与 `generate_logs.sh`（造模拟日志）归属 `feature/analyze` 分支，D 交付分支不携带。
-- 本分支文件清单（相对 `main` 的新增）：
+- D 模块相关文件如下：
 
 ```
 .dockerignore
@@ -264,7 +264,7 @@ CSV 路径与生成方（C 侧产出，D 只负责只读提供）：
 | `TZ` | `compose.yml` | 固定 `Asia/Shanghai` | — |
 | `APP_PASSWORD` | `.env`（B 随机生成） | 保留字段，静态方案暂不使用 | — |
 
-说明：`HOST_UID`、`HOST_GID`、`WEB_INTERNAL_PORT` 目前尚未进入 main 分支的 `.env.example`；Compose 内已给兜底默认值，缺变量不会退回 root。待 A 审核后由 A 补入公共模板，B 的 `init.sh` 负责填 UID/GID。`.env` 不入库。
+说明：`WEB_INTERNAL_PORT`、`HOST_UID` 和 `HOST_GID` 已纳入公共接口 v3.0，并在 `main` 分支的 `.env.example` 中定义。`init.sh` 负责在本地 `.env` 中填充实际 UID/GID；Compose 提供默认值作为兜底机制。实际部署应使用有效的非 root UID/GID，`.env` 不纳入 Git 版本管理。
 
 ## 11. 健康检查
 
@@ -306,9 +306,8 @@ CSV 路径与生成方（C 侧产出，D 只负责只读提供）：
 | --- | --- |
 | `out/` 被写 | 只读挂载，容器内写报 `Read-only file system`；产物只由 C 在宿主机生成 |
 | UID/GID 与日志目录权限不匹配 | Nginx 可能无法写日志；使用当前用户 UID/GID，检查 `data/logs` 写权限 |
-| `HOST_UID`/`HOST_GID`/`WEB_INTERNAL_PORT` 未进公共模板 | Compose 已有兜底；待 A 审核后补入 `.env.example`，B 的 `init.sh` 填 UID/GID |
 | 端口变量未同步 | 三处同源，改 `.env` 一处；变更后做端口回归 |
 | 宿主机端口转发失效 | 见第 12 节排查备忘，重启 dockerd 重建规则 |
-| 本地联调 CSV 是否入库 | 待组长拍板；`.gitignore` 由 A 维护，D 不追加规则 |
+| 本地联调 CSV 的 Git 管理 | `out/*.csv` 为运行时生成的数据产物，不纳入 Git；保留 `out/.gitkeep` 维护目录结构 |
 | 镜像 digest 完整值 | 待补录 `docker inspect --format '{{index .RepoDigests 0}}' nginx:1.27-alpine` |
-| 分支 push / PR | 待完成；PR 描述附变更清单、公共文件未覆盖声明、M4 测试记录与白名单回归结果 |
+| 分支提交与 PR | 已提交 `release/m4-docker` 和 PR #6，等待组长最终审核与合并 |
