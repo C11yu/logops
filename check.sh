@@ -16,12 +16,20 @@ need() {
     fi
 }
 
+# 详细打印函数
+verbose_print() {
+    if [[ "${VERBOSE:-false}" == "true" ]]; then
+        echo "$*"
+    fi
+}
+
 # 帮助文档
 show_help() {
 cat <<EOF
 用法：
-    $0          执行系统巡检
-    $0 --help   查看帮助
+    $0                 执行系统巡检（默认模式，仅异常输出）
+    $0 --verbose       详细巡检模式，打印每一项检查数值与结果
+    $0 --help          查看帮助
 
 巡检项：磁盘使用率 | 内存使用率 | compose web 容器状态 | Web /health 健康接口
 异常告警写入 out/alert.log；正常不输出告警文件
@@ -34,10 +42,13 @@ EOF
 }
 
 # ========== 参数解析 ==========
+VERBOSE=false
 if [[ $# -gt 0 ]]; then
     if [[ $# -eq 1 && "$1" == "--help" ]]; then
         show_help
         exit 0
+    elif [[ $# -eq 1 && "$1" == "--verbose" ]]; then
+        VERBOSE=true
     else
         log_err "参数错误"
         show_help
@@ -106,12 +117,14 @@ mkdir -p ./out
 
 # 1. 磁盘使用率（根分区 /）
 disk_usage=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
-# disk_usage=80   # 模拟磁盘使用率80%，测试时取消注释
 if (( disk_usage > DISK_THRESHOLD )); then
     msg="磁盘告警：当前 ${disk_usage}%，阈值 ${DISK_THRESHOLD}%"
     log_err "${msg}"
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
     RET_CODE=1
+    verbose_print "[磁盘] 使用率：${disk_usage}%，阈值：${DISK_THRESHOLD}% 【异常】"
+else
+    verbose_print "[磁盘] 使用率：${disk_usage}%，阈值：${DISK_THRESHOLD}% 【正常】"
 fi
 
 # 2. 内存使用率
@@ -123,6 +136,9 @@ if (( mem_usage > MEM_THRESHOLD )); then
     log_err "${msg}"
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
     RET_CODE=1
+    verbose_print "[内存] 使用率：${mem_usage}%，阈值：${MEM_THRESHOLD}% 【异常】"
+else
+    verbose_print "[内存] 使用率：${mem_usage}%，阈值：${MEM_THRESHOLD}% 【正常】"
 fi
 
 # 3. compose web 服务状态检查
@@ -132,23 +148,29 @@ if [[ "${web_running}" != "running" ]]; then
     log_err "${msg}"
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
     RET_CODE=1
+    verbose_print "[容器] web 状态：${web_running:-未找到}，预期：running 【异常】"
+else
+    verbose_print "[容器] web 状态：${web_running}，预期：running 【正常】"
 fi
 
 # 4. /health 健康接口，增加超时
 http_code=0
 if ! http_code=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 "http://127.0.0.1:${WEB_PORT}/health"); then
-    # curl 本身执行失败（连不上、超时）
     log_err "告警：/health 接口无法连接"
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] /health 接口无法连接" >> "${ALERT_FILE}"
     RET_CODE=1
+    verbose_print "[健康接口] 连接失败，预期返回 200 【异常】"
 elif [[ "${http_code}" != "200" ]]; then
-    # 连上了但是状态码不是 200
     log_err "告警：/health 返回码 ${http_code}"
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] /health 返回码 ${http_code}" >> "${ALERT_FILE}"
     RET_CODE=1
+    verbose_print "[健康接口] 返回码：${http_code}，预期：200 【异常】"
+else
+    verbose_print "[健康接口] 返回码：${http_code}，预期：200 【正常】"
 fi
 
 if [[ "${RET_CODE}" -eq 1 ]]; then
     exit 1
 fi
 exit 0
+
