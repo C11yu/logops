@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-current_cron=$(crontab -l 2>/dev/null)
-current_cron=$(echo "${current_cron}" | grep -v '# LogOps check' | grep -v '# LogOps analyze')
+# 读出并过滤，grep 没匹配到也继续
+new_content=$( (crontab -l 2>/dev/null || true) | grep -v '# LogOps check' | grep -v '# LogOps analyze' || true )
+# 剔除空行
+new_content=$(echo "$new_content" | sed '/^[[:space:]]*$/d')
 
-echo "${current_cron}" | crontab -
-echo "✅ 已移除 LogOps 定时任务，保留其他 cron 任务"
+# 这里直接输出，空的情况下 crontab - 就会清空
+echo "$new_content" | crontab -
+echo "✅ LogOps 相关 cron 任务已移除"
 crontab -l
+
