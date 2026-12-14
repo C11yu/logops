@@ -9,3 +9,8 @@ data/logs/access.log
 .env.test
 *.md
 scripts
+out
+conf
+data
+docs
+*.html
