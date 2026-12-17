@@ -14,7 +14,7 @@ usage() {
     echo "Usage: ./rotate_biz_logs.sh [--dry-run] [--help]"
     echo "Clean project business logs older than ${RETENTION_DAYS} natural days."
     echo "Only processes top-level *.log files in data/logs."
-    echo "Current Nginx logs, .gitkeep and subdirectories are not deleted."
+    echo "Current access, Nginx, error logs, .gitkeep and subdirectories are not deleted."
 }
 
 if [[ $# -gt 0 ]]; then
@@ -59,16 +59,18 @@ log "==== Start cleaning business logs older than ${RETENTION_DAYS} natural days
 CUTOFF="$(date -d "${RETENTION_DAYS} days ago" '+%F 00:00:00')"
 log "[INFO] Cleanup cutoff: ${CUTOFF}"
 
-mapfile -t OLD_FILES < <(
+# 使用 NUL 分隔，避免文件名包含空格、换行等特殊字符时被错误拆分。
+mapfile -d '' OLD_FILES < <(
     find "${LOG_DIR}" \
         -maxdepth 1 \
         -type f \
         -name '*.log' \
         ! -name 'access.log' \
         ! -name 'nginx_access.log' \
+        ! -name 'error.log' \
         ! -name '.gitkeep' \
         ! -newermt "${CUTOFF}" \
-        -print
+        -print0
 )
 
 if [[ ${#OLD_FILES[@]} -eq 0 ]]; then
@@ -76,20 +78,32 @@ if [[ ${#OLD_FILES[@]} -eq 0 ]]; then
     exit 0
 fi
 
+FAILED_COUNT=0
+
 for file in "${OLD_FILES[@]}"; do
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         log "[DRY-RUN] Would delete: ${file}"
-    else
-        rm -f -- "${file}"
+        continue
+    fi
+
+    if rm -- "${file}"; then
         log "[OK] Deleted: ${file}"
+    else
+        log "[ERROR] Delete failed: ${file}"
+        FAILED_COUNT=$((FAILED_COUNT + 1))
     fi
 done
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     log "[OK] Dry run completed. No file was deleted."
-else
-    log "[OK] Business log cleanup completed."
+    exit 0
 fi
 
+if [[ "${FAILED_COUNT}" -gt 0 ]]; then
+    log "[ERROR] Cleanup completed with ${FAILED_COUNT} failed file(s)."
+    exit 1
+fi
+
+log "[OK] Business log cleanup completed."
 exit 0
 

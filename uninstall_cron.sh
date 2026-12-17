@@ -31,27 +31,110 @@ log() {
     printf "[%s] %s\n" "$(date '+%F %H-%M-%S')" "$*" | tee -a "${UNINSTALL_LOG}"
 }
 
-TMP_CRONTAB="$(mktemp)"
-trap 'rm -f "${TMP_CRONTAB}"' EXIT
+# 返回码：
+# 0  = 读取成功
+# 10 = 当前没有 crontab
+# 1  = 读取异常，必须停止，不能覆盖现有任务
+read_existing_crontab() {
+    local tmp_file
+    local err_file
+    local rc=0
+    local err_text
 
-if ! crontab -l > "${TMP_CRONTAB}" 2>/dev/null; then
+    tmp_file="$(mktemp)"
+    err_file="$(mktemp)"
+
+    crontab -l >"$tmp_file" 2>"$err_file"
+    rc=$?
+
+    if [[ "$rc" -eq 0 ]]; then
+        cp "$tmp_file" "$CRONTAB_INPUT"
+        rm -f "$tmp_file" "$err_file"
+        return 0
+    fi
+
+    err_text="$(cat "$err_file")"
+    rm -f "$tmp_file" "$err_file"
+
+    if [[ "$rc" -eq 1 && -z "$err_text" ]]; then
+        return 10
+    fi
+
+    if [[ "$err_text" =~ (no crontab|no crontab for|cannot find|does not exist) ]]; then
+        return 10
+    fi
+
+    echo "[ERROR] 读取 crontab 失败，已停止，未修改现有任务。" >&2
+    echo "[ERROR] crontab 退出码: $rc" >&2
+    echo "[ERROR] 错误信息: $err_text" >&2
+    return 1
+}
+
+CRONTAB_INPUT="$(mktemp)"
+TMP_CRONTAB="$(mktemp)"
+trap 'rm -f "${CRONTAB_INPUT}" "${TMP_CRONTAB}"' EXIT
+
+READ_RC=0
+set +e
+read_existing_crontab
+READ_RC=$?
+set -e
+
+if [[ "$READ_RC" -eq 1 ]]; then
+    log "[ERROR] 读取 crontab 失败，已停止，未修改现有任务。"
+    exit 2
+fi
+
+if [[ "$READ_RC" -eq 10 ]]; then
     log "[OK] No crontab found. Nothing to remove."
     exit 0
 fi
 
+cp "${CRONTAB_INPUT}" "${TMP_CRONTAB}"
+
 awk -v begin="${CRON_MARK_BEGIN}" -v end="${CRON_MARK_END}" '
-    $0 == begin { in_block = 1; next }
-    $0 == end { in_block = 0; next }
-    in_block { next }
-    /# LogOps check/ { next }
-    /# LogOps analyze/ { next }
-    /# LogOps rotate-container/ { next }
-    /# LogOps rotate-biz/ { next }
-    { print }
-' "${TMP_CRONTAB}" > "${TMP_CRONTAB}.new"
+    $0 == begin {
+        in_block = 1
+        next
+    }
+
+    $0 == end {
+        in_block = 0
+        next
+    }
+
+    in_block {
+        next
+    }
+
+    /# LogOps check/ {
+        next
+    }
+
+    /# LogOps analyze/ {
+        next
+    }
+
+    /# LogOps rotate-container/ {
+        next
+    }
+
+    /# LogOps rotate-biz/ {
+        next
+    }
+
+    {
+        print
+    }
+' "${TMP_CRONTAB}" >"${TMP_CRONTAB}.new"
 
 mv "${TMP_CRONTAB}.new" "${TMP_CRONTAB}"
-crontab "${TMP_CRONTAB}"
+
+sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "${TMP_CRONTAB}"
+
+if ! crontab "${TMP_CRONTAB}"; then
+    log "[ERROR] 写入 crontab 失败，卸载未完成。"
+    exit 2
+fi
 
 log "[OK] LogOps cron jobs removed."
-
