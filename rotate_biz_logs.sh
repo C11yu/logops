@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C TZ=Asia/Shanghai
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="${ROOT}/data/logs"
+OUT_DIR="${ROOT}/out"
+LOG_FILE="${OUT_DIR}/rotate-biz-log.log"
+RETENTION_DAYS=7
+
+DRY_RUN=0
+
+usage() {
+    echo "Usage: ./rotate_biz_logs.sh [--dry-run] [--help]"
+    echo "Clean project business logs older than ${RETENTION_DAYS} natural days."
+    echo "Only processes top-level *.log files in data/logs."
+    echo "Current Nginx logs, .gitkeep and subdirectories are not deleted."
+}
+
+if [[ $# -gt 0 ]]; then
+    case "$1" in
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        *)
+            echo "[ERROR] Invalid argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+fi
+
+if [[ $# -gt 0 ]]; then
+    echo "[ERROR] Too many arguments" >&2
+    usage >&2
+    exit 2
+fi
+
+mkdir -p "${OUT_DIR}"
+
+log() {
+    printf "[%s] %s\n" "$(date '+%F %H-%M-%S')" "$*" | tee -a "${LOG_FILE}"
+}
+
+if [[ ! -d "${LOG_DIR}" ]]; then
+    log "[ERROR] Log directory does not exist: ${LOG_DIR}"
+    exit 2
+fi
+
+log "==== Start cleaning business logs older than ${RETENTION_DAYS} natural days ===="
+
+# 严格按自然日零点判断。
+# 例如今天是 2026-12-17，CUTOFF 为 2026-12-10 00:00:00。
+CUTOFF="$(date -d "${RETENTION_DAYS} days ago" '+%F 00:00:00')"
+log "[INFO] Cleanup cutoff: ${CUTOFF}"
+
+mapfile -t OLD_FILES < <(
+    find "${LOG_DIR}" \
+        -maxdepth 1 \
+        -type f \
+        -name '*.log' \
+        ! -name 'access.log' \
+        ! -name 'nginx_access.log' \
+        ! -name '.gitkeep' \
+        ! -newermt "${CUTOFF}" \
+        -print
+)
+
+if [[ ${#OLD_FILES[@]} -eq 0 ]]; then
+    log "[OK] No expired business log file found."
+    exit 0
+fi
+
+for file in "${OLD_FILES[@]}"; do
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        log "[DRY-RUN] Would delete: ${file}"
+    else
+        rm -f -- "${file}"
+        log "[OK] Deleted: ${file}"
+    fi
+done
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log "[OK] Dry run completed. No file was deleted."
+else
+    log "[OK] Business log cleanup completed."
+fi
+
+exit 0
+

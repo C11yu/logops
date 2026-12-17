@@ -7,36 +7,82 @@ OUT_DIR="${BASE}/out"
 
 CHECK_FULL="${BASE}/check.sh"
 ANALYZE_FULL="${BASE}/analyze.sh"
-ROTATE_CONTAINER_FULL="${BASE}/rotate_container_log.sh"
-
-mkdir -p "${OUT_DIR}"
+ROTATE_BIZ_FULL="${BASE}/rotate_biz_logs.sh"
+ROTATE_FULL="${BASE}/rotate_reports.sh"
 
 CHECK_LOG="${OUT_DIR}/cron-check.log"
 ANALYZE_LOG="${OUT_DIR}/cron-analyze.log"
-ROTATE_CONTAINER_LOG="${OUT_DIR}/cron-rotate-container.log"
+ROTATE_BIZ_LOG="${OUT_DIR}/cron-rotate-biz.log"
 
-LINE_CHECK="*/5 * * * * bash ${CHECK_FULL} >> ${CHECK_LOG} 2>&1 # LogOps check"
-LINE_ANALYZE="0 0 * * * (cd \"${BASE}\" && bash \"${ANALYZE_FULL}\" --log data/logs/access.log --out out && bash \"${ANALYZE_FULL}\" --log data/logs/nginx.access.log --out out) >> ${ANALYZE_LOG} 2>&1 # LogOps analyze"
-LINE_ROTATE_CONTAINER="0 0 * * * bash ${ROTATE_CONTAINER_FULL} >> ${ROTATE_CONTAINER_LOG} 2>&1 # LogOps rotate-container"
+CRON_MARK_BEGIN="# >>> LogOps cron begin"
+CRON_MARK_END="# <<< LogOps cron end"
 
-# 读取原有，过滤全部 LogOps 旧任务
-current_cron=$( (crontab -l 2>/dev/null || true) \
-  | grep -v '# LogOps check' \
-  | grep -v '# LogOps analyze' \
-  | grep -v '# LogOps rotate-container' \
-  || true )
+usage() {
+    echo "Usage: ./install_cron.sh [--help]"
+    echo "Install LogOps cron jobs for the current user."
+}
 
-# 清理空行
-current_cron=$(echo "$current_cron" | sed '/^[[:space:]]*$/d')
+# 必须在读取、修改 crontab 之前处理帮助
+if [[ $# -gt 0 ]]; then
+    if [[ "$1" == "--help" || "$1" == "-h" ]]; then
+        usage
+        exit 0
+    fi
 
-if [[ -n "$current_cron" ]]; then
-  current_cron+=$'\n'"${LINE_CHECK}"$'\n'"${LINE_ANALYZE}"$'\n'"${LINE_ROTATE_CONTAINER}"
-else
-  current_cron="${LINE_CHECK}"$'\n'"${LINE_ANALYZE}"$'\n'"${LINE_ROTATE_CONTAINER}"
+    echo "[ERROR] Invalid argument: $1" >&2
+    usage >&2
+    exit 2
 fi
 
-echo "$current_cron" | crontab -
+mkdir -p "${OUT_DIR}"
+
+# 分析和归档任务。
+LINE_CHECK="*/5 * * * * bash \"${CHECK_FULL}\" >> \"${CHECK_LOG}\" 2>&1"
+
+LINE_ANALYZE="0 0 * * * (cd \"${BASE}\" && bash \"${ANALYZE_FULL}\" --log data/logs/access.log --out out && bash \"${ANALYZE_FULL}\" --log data/logs/nginx_access.log --out out/real && bash \"${ROTATE_FULL}\") >> \"${ANALYZE_LOG}\" 2>&1 # LogOps analyze"
+
+LINE_ROTATE_BIZ="0 0 * * * bash \"${ROTATE_BIZ_FULL}\" >> \"${ROTATE_BIZ_LOG}\" 2>&1"
+
+CRON_BLOCK="${CRON_MARK_BEGIN}
+${LINE_CHECK}
+${LINE_ANALYZE}
+${LINE_ROTATE_BIZ}
+${CRON_MARK_END}"
+
+TMP_CRONTAB="$(mktemp)"
+trap 'rm -f "${TMP_CRONTAB}"' EXIT
+
+# 读取现有 crontab；没有任务时也允许继续
+if crontab -l > "${TMP_CRONTAB}" 2>/dev/null; then
+    # 删除旧的 LogOps 标记块，同时兼容以前的单行标记
+    awk -v begin="${CRON_MARK_BEGIN}" -v end="${CRON_MARK_END}" '
+        $0 == begin { in_block = 1; next }
+        $0 == end { in_block = 0; next }
+        in_block { next }
+        /# LogOps check/ { next }
+        /# LogOps analyze/ { next }
+        /# LogOps rotate-container/ { next }
+        /# LogOps rotate-biz/ { next }
+        { print }
+    ' "${TMP_CRONTAB}" > "${TMP_CRONTAB}.new"
+
+    mv "${TMP_CRONTAB}.new" "${TMP_CRONTAB}"
+fi
+
+# 删除末尾多余空行
+sed -i '/^[[:space:]]*$/ {
+    N
+    /^\n$/d
+}' "${TMP_CRONTAB}"
+
+if [[ -s "${TMP_CRONTAB}" ]]; then
+    printf '\n%s\n' "${CRON_BLOCK}" >> "${TMP_CRONTAB}"
+else
+    printf '%s\n' "${CRON_BLOCK}" > "${TMP_CRONTAB}"
+fi
+
+crontab "${TMP_CRONTAB}"
+
 echo "✅ cron 定时任务已更新完成"
 crontab -l
 echo "安全卸载方式：执行 ./uninstall_cron.sh"
-
