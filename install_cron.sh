@@ -1,12 +1,88 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_PATH="$(realpath check.sh)"
-CRON_LINE="*/5 * * * * bash ${SCRIPT_PATH}"
+cd "$(dirname "$0")"
+BASE=$(pwd)
+OUT_DIR="${BASE}/out"
 
-if crontab -l 2>/dev/null | grep -Fq "$SCRIPT_PATH"; then
-    echo "定时任务已存在，无需重复添加"
-else
-    (crontab -l 2>/dev/null; echo "$CRON_LINE") | crontab -
-    echo "已添加定时任务：每 5 分钟执行一次 check.sh"
+CHECK_FULL="${BASE}/check.sh"
+ANALYZE_FULL="${BASE}/analyze.sh"
+ROTATE_BIZ_FULL="${BASE}/rotate_biz_logs.sh"
+ROTATE_FULL="${BASE}/rotate_reports.sh"
+
+CHECK_LOG="${OUT_DIR}/cron-check.log"
+ANALYZE_LOG="${OUT_DIR}/cron-analyze.log"
+ROTATE_BIZ_LOG="${OUT_DIR}/cron-rotate-biz.log"
+
+CRON_MARK_BEGIN="# >>> LogOps cron begin"
+CRON_MARK_END="# <<< LogOps cron end"
+
+usage() {
+    echo "Usage: ./install_cron.sh [--help]"
+    echo "Install LogOps cron jobs for the current user."
+}
+
+# 必须在读取、修改 crontab 之前处理帮助
+if [[ $# -gt 0 ]]; then
+    if [[ "$1" == "--help" || "$1" == "-h" ]]; then
+        usage
+        exit 0
+    fi
+
+    echo "[ERROR] Invalid argument: $1" >&2
+    usage >&2
+    exit 2
 fi
+
+mkdir -p "${OUT_DIR}"
+
+# 分析和归档任务。
+LINE_CHECK="*/5 * * * * bash \"${CHECK_FULL}\" >> \"${CHECK_LOG}\" 2>&1"
+
+LINE_ANALYZE="0 0 * * * (cd \"${BASE}\" && bash \"${ANALYZE_FULL}\" --log data/logs/access.log --out out && bash \"${ANALYZE_FULL}\" --log data/logs/nginx_access.log --out out/real && bash \"${ROTATE_FULL}\") >> \"${ANALYZE_LOG}\" 2>&1 # LogOps analyze"
+
+LINE_ROTATE_BIZ="0 0 * * * bash \"${ROTATE_BIZ_FULL}\" >> \"${ROTATE_BIZ_LOG}\" 2>&1"
+
+CRON_BLOCK="${CRON_MARK_BEGIN}
+${LINE_CHECK}
+${LINE_ANALYZE}
+${LINE_ROTATE_BIZ}
+${CRON_MARK_END}"
+
+TMP_CRONTAB="$(mktemp)"
+trap 'rm -f "${TMP_CRONTAB}"' EXIT
+
+# 读取现有 crontab；没有任务时也允许继续
+if crontab -l > "${TMP_CRONTAB}" 2>/dev/null; then
+    # 删除旧的 LogOps 标记块，同时兼容以前的单行标记
+    awk -v begin="${CRON_MARK_BEGIN}" -v end="${CRON_MARK_END}" '
+        $0 == begin { in_block = 1; next }
+        $0 == end { in_block = 0; next }
+        in_block { next }
+        /# LogOps check/ { next }
+        /# LogOps analyze/ { next }
+        /# LogOps rotate-container/ { next }
+        /# LogOps rotate-biz/ { next }
+        { print }
+    ' "${TMP_CRONTAB}" > "${TMP_CRONTAB}.new"
+
+    mv "${TMP_CRONTAB}.new" "${TMP_CRONTAB}"
+fi
+
+# 删除末尾多余空行
+sed -i '/^[[:space:]]*$/ {
+    N
+    /^\n$/d
+}' "${TMP_CRONTAB}"
+
+if [[ -s "${TMP_CRONTAB}" ]]; then
+    printf '\n%s\n' "${CRON_BLOCK}" >> "${TMP_CRONTAB}"
+else
+    printf '%s\n' "${CRON_BLOCK}" > "${TMP_CRONTAB}"
+fi
+
+crontab "${TMP_CRONTAB}"
+
+echo "✅ cron 定时任务已更新完成"
+crontab -l
+echo "安全卸载方式：执行 ./uninstall_cron.sh"
