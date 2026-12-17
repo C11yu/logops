@@ -59,19 +59,33 @@ log "==== Start cleaning business logs older than ${RETENTION_DAYS} natural days
 CUTOFF="$(date -d "${RETENTION_DAYS} days ago" '+%F 00:00:00')"
 log "[INFO] Cleanup cutoff: ${CUTOFF}"
 
-# 使用 NUL 分隔，避免文件名包含空格、换行等特殊字符时被错误拆分。
-mapfile -d '' OLD_FILES < <(
-    find "${LOG_DIR}" \
-        -maxdepth 1 \
-        -type f \
-        -name '*.log' \
-        ! -name 'access.log' \
-        ! -name 'nginx_access.log' \
-        ! -name 'error.log' \
-        ! -name '.gitkeep' \
-        ! -newermt "${CUTOFF}" \
-        -print0
-)
+# 使用临时文件承接 find 的输出，确保能够检查 find 的真实退出码。
+# NUL 分隔用于兼容包含空格、换行等特殊字符的文件名。
+FIND_TMP="$(mktemp)"
+trap 'rm -f "${FIND_TMP}"' EXIT
+
+set +e
+find "${LOG_DIR}" \
+    -maxdepth 1 \
+    -type f \
+    -name '*.log' \
+    ! -name 'access.log' \
+    ! -name 'nginx_access.log' \
+    ! -name 'error.log' \
+    ! -name '.gitkeep' \
+    ! -newermt "${CUTOFF}" \
+    -print0 >"${FIND_TMP}"
+
+FIND_RC=$?
+set -e
+
+if [[ "${FIND_RC}" -ne 0 ]]; then
+    log "[ERROR] Failed to scan log directory: ${LOG_DIR}"
+    exit 3
+fi
+
+mapfile -d '' OLD_FILES <"${FIND_TMP}"
+
 
 if [[ ${#OLD_FILES[@]} -eq 0 ]]; then
     log "[OK] No expired business log file found."

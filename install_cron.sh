@@ -66,12 +66,8 @@ read_existing_crontab() {
 
     rm -f "$tmp_file" "$err_file"
 
-    if [[ "$rc" -eq 1 && -z "$err_text" ]]; then
-        return 10
-    fi
-
-    if [[ "$err_text" =~ (no crontab|no crontab for|cannot find|does not exist) ]]; then
-        return 10
+    if [[ "$rc" -eq 1 && "$err_text" =~ 'no crontab for' ]]; then
+          return 10
     fi
 
     echo "[ERROR] 读取 crontab 失败，已停止，未修改现有任务。" >&2
