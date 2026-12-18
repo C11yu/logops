@@ -31,6 +31,10 @@ log() {
     printf "[%s] %s\n" "$(date '+%F %H-%M-%S')" "$*" | tee -a "${UNINSTALL_LOG}"
 }
 
+CRONTAB_INPUT="$(mktemp)"
+TMP_CRONTAB="$(mktemp)"
+trap 'rm -f "${CRONTAB_INPUT}" "${TMP_CRONTAB}" "${TMP_CRONTAB}.new"' EXIT
+
 # 返回码：
 # 0  = 读取成功
 # 10 = 当前没有 crontab
@@ -66,9 +70,57 @@ read_existing_crontab() {
     return 1
 }
 
-CRONTAB_INPUT="$(mktemp)"
-TMP_CRONTAB="$(mktemp)"
-trap 'rm -f "${CRONTAB_INPUT}" "${TMP_CRONTAB}"' EXIT
+# 校验 LogOps 成对标记是否完整、顺序是否合法。
+# 只要无法确认块边界，就停止卸载，避免误删其他定时任务。
+validate_cron_markers() {
+    local file="$1"
+    local begin_count=0
+    local end_count=0
+    local in_block=0
+    local line
+    local line_no=0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line_no=$((line_no + 1))
+
+        if [[ "$line" == "$CRON_MARK_BEGIN" ]]; then
+            begin_count=$((begin_count + 1))
+
+            if [[ "$in_block" -eq 1 ]]; then
+                log "[ERROR] 第 ${line_no} 行出现重复的 LogOps 开始标记，缺少对应结束标记。"
+                return 1
+            fi
+
+            in_block=1
+            continue
+        fi
+
+        if [[ "$line" == "$CRON_MARK_END" ]]; then
+            end_count=$((end_count + 1))
+
+            if [[ "$in_block" -eq 0 ]]; then
+                log "[ERROR] 第 ${line_no} 行出现孤立的 LogOps 结束标记，缺少对应开始标记。"
+                return 1
+            fi
+
+            in_block=0
+            continue
+        fi
+    done <"$file"
+
+    if [[ "$in_block" -eq 1 ]]; then
+        log "[ERROR] LogOps 开始标记缺少对应结束标记，已停止卸载，未修改现有任务。"
+        return 1
+    fi
+
+    if [[ "$begin_count" -ne "$end_count" ]]; then
+        log "[ERROR] LogOps 标记数量不完整：开始标记 ${begin_count} 个，结束标记 ${end_count} 个。"
+        return 1
+    fi
+
+    return 0
+}
+
 
 READ_RC=0
 set +e
@@ -84,6 +136,10 @@ fi
 if [[ "$READ_RC" -eq 10 ]]; then
     log "[OK] No crontab found. Nothing to remove."
     exit 0
+fi
+
+if ! validate_cron_markers "${CRONTAB_INPUT}"; then
+    exit 2
 fi
 
 cp "${CRONTAB_INPUT}" "${TMP_CRONTAB}"

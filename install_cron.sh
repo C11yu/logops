@@ -37,7 +37,8 @@ fi
 mkdir -p "${OUT_DIR}"
 
 CRONTAB_INPUT="$(mktemp)"
-trap 'rm -f "${CRONTAB_INPUT}" "${TMP_CRONTAB}"' EXIT
+TMP_CRONTAB="$(mktemp)"
+trap 'rm -f "${CRONTAB_INPUT}" "${TMP_CRONTAB}" "${TMP_CRONTAB}.new"' EXIT
 
 # 读取现有 crontab。
 # 返回码：
@@ -76,6 +77,57 @@ read_existing_crontab() {
     return 1
 }
 
+# 校验 LogOps 成对标记是否完整、顺序是否合法。
+# 只要无法确认块边界，就停止写入，避免误删其他定时任务。
+validate_cron_markers() {
+    local file="$1"
+    local begin_count=0
+    local end_count=0
+    local in_block=0
+    local line
+    local line_no=0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line_no=$((line_no + 1))
+
+        if [[ "$line" == "$CRON_MARK_BEGIN" ]]; then
+            begin_count=$((begin_count + 1))
+
+            if [[ "$in_block" -eq 1 ]]; then
+                echo "[ERROR] 第 ${line_no} 行出现重复的 LogOps 开始标记，缺少对应结束标记。" >&2
+                return 1
+            fi
+
+            in_block=1
+            continue
+        fi
+
+        if [[ "$line" == "$CRON_MARK_END" ]]; then
+            end_count=$((end_count + 1))
+
+            if [[ "$in_block" -eq 0 ]]; then
+                echo "[ERROR] 第 ${line_no} 行出现孤立的 LogOps 结束标记，缺少对应开始标记。" >&2
+                return 1
+            fi
+
+            in_block=0
+            continue
+        fi
+    done <"$file"
+
+    if [[ "$in_block" -eq 1 ]]; then
+        echo "[ERROR] LogOps 开始标记缺少对应结束标记，已停止写入，未修改现有任务。" >&2
+        return 1
+    fi
+
+    if [[ "$begin_count" -ne "$end_count" ]]; then
+        echo "[ERROR] LogOps 标记数量不完整：开始标记 ${begin_count} 个，结束标记 ${end_count} 个。" >&2
+        return 1
+    fi
+
+    return 0
+}
+
 # 分析和归档任务。
 LINE_CHECK="*/5 * * * * bash \"${CHECK_FULL}\" >> \"${CHECK_LOG}\" 2>&1"
 
@@ -102,6 +154,12 @@ fi
 
 if [[ "$READ_RC" -eq 10 ]]; then
     : >"${CRONTAB_INPUT}"
+fi
+
+if [[ "$READ_RC" -eq 0 ]]; then
+    if ! validate_cron_markers "${CRONTAB_INPUT}"; then
+        exit 2
+    fi
 fi
 
 if [[ -s "${CRONTAB_INPUT}" ]]; then
