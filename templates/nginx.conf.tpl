@@ -1,4 +1,4 @@
-# 由 entrypoint.sh 渲染，端口占位符 __WEB_INTERNAL_PORT__ 会在启动时替换
+# 主配置模板，由 entrypoint.sh 渲染；监听端口在 default.conf.tpl 中注入
 # 注意：不写 user 指令 —— 容器本身以非 root UID 运行，该指令无意义且会触发告警
 
 worker_processes  auto;
