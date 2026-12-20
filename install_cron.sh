@@ -141,7 +141,6 @@ ${LINE_ANALYZE}
 ${LINE_ROTATE_BIZ}
 ${CRON_MARK_END}"
 
-TMP_CRONTAB="$(mktemp)"
 set +e
 READ_RC=0
 read_existing_crontab
