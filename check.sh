@@ -142,8 +142,20 @@ else
 fi
 
 # 3. compose web 服务状态检查
+web_running=""
+# 局部关闭 set -e，避免 docker compose 失败直接终止脚本
+set +e
 web_running=$(docker compose ps --format "{{.Service}}|{{.State}}" --no-trunc 2>/dev/null | awk -F'|' '$1=="web" {print $2; exit}')
-if [[ "${web_running}" != "running" ]]; then
+compose_rc=$?
+set -e
+
+if [[ $compose_rc -ne 0 ]]; then
+    msg="容器告警：docker compose 执行失败（Docker 未启动 / compose 不存在）"
+    log_err "${msg}"
+    echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
+    RET_CODE=1
+    verbose_print "[容器] docker compose 命令执行失败 【异常】"
+elif [[ "${web_running}" != "running" ]]; then
     msg="容器告警：web 服务不在 running 状态"
     log_err "${msg}"
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] ${msg}" >> "${ALERT_FILE}"
