@@ -1,165 +1,368 @@
-# LogOps 模块接口约定（第三周集成版）
+# LogOps 模块接口规范
 
-> 版本：v3.0（组长统一接口稿）
-> 更新日期：2026-12-07
-> 维护人：A（组长）
-> 适用仓库：`C11yu/logops`
-> 文档性质：四人小组内部实现与联调约定。老师规定 M1–M5 与技术约束；CSV 英文字段、双日志命名和告警路径等由小组统一。**接口已冻结不意味着对应模块已经完成集成验收。**
+| 文档属性 | 内容 |
+|---|---|
+| 适用项目 | LogOps：基于 Shell 与 Docker 的日志分析服务 |
+| 项目仓库 | `C11yu/logops` |
 
-## 1. 项目架构与阶段状态
+本文档定义 LogOps 各模块的公共配置、命令接口、数据格式及运行约定，为系统集成、功能维护与后续扩展提供统一依据。
 
-- **架构**：单个 Nginx 容器、一个 Compose 服务 `web`，容器名 `logops-web`；不引入 Flask、数据库或 Python 服务。
-- **编排文件**：项目根目录 `compose.yml`，静态看板资源存于 `web/`，构建时复制到镜像。
-- **HTTP 入口**：宿主机 `WEB_PORT` 映射至容器 `WEB_INTERNAL_PORT`（默认 8080）；`GET /health` 返回 HTTP 200，且不写入业务访问日志。
-- **M2、M3**：C 的 `analyze.sh` V1.1（PR #3）和 D 的单 Nginx 镜像（组长审核 PR #4）已合入 `main`，通过第二周相应模块验收。
-- **M1**：B 的 `init.sh` 已实现主要功能，第三周由 A 从最新代码选择性集成并复验配置迁移。
-- **M4、M5、部署**：Compose 正式联调、B 的 `check.sh` / cron、A 的 `deploy.sh` 第三周完成；未验收前不得写作“已通过”。
+## 1. 系统架构与模块关系
 
-## 2. 标准目录与读写责任
+系统采用 Shell 实现环境初始化、日志分析、服务部署及自动化运维，通过 Docker Compose 管理 Nginx 容器，并利用静态 Web 看板展示统计结果。
 
-所有相对路径均以仓库根目录为基准。脚本需自行定位项目根目录；cron 不依赖调用者当前工作目录。
+| 模块 | 功能 | 实现文件 |
+|---|---|---|
+| M1 | 环境初始化 | `init.sh` |
+| M2 | 日志生成与统计分析 | `generate_logs.sh`、`analyze.sh` |
+| M3 | Docker 镜像构建 | `Dockerfile`、`entrypoint.sh` |
+| M4 | 容器编排与数据展示 | `compose.yml`、`templates/`、`web/` |
+| M5 | 一键部署与自动巡检 | `deploy.sh`、`check.sh`、Cron 管理脚本 |
+| 扩展功能 | 日志清理与报告归档 | `rotate_biz_logs.sh`、`rotate_reports.sh` |
+| 工程自动化 | 快捷操作与部署测试 | `Makefile`、`test_deploy.sh` |
 
-| 宿主机路径 | 内容 / 责任 | Git 交付 |
-| --- | --- | --- |
-| `.env.example` | A 维护的公开变量模板 | 是 |
-| `.env` | 真实环境配置及随机密码；B 初始化 | 否 |
-| `conf/` | Nginx 只读配置模板、可审计的 cron 相关模板 | 是（模板） |
-| `data/logs/access.log` | C 的 10 万行 Nginx Combined 模拟日志，由 B 首次初始化调用生成 | 否 |
-| `data/logs/nginx_access.log` | D 的真实 Nginx 业务访问日志，持续追加 | 否 |
-| `out/report.md`、`out/summary.csv` | C 的模拟日志分析结果 | 否 |
-| `out/real/report.md`、`out/real/summary.csv` | C 的真实日志分析结果 | 否 |
-| `out/alert.log` | B 的异常告警记录 | 否 |
-| `out/cron-analyze.log`、`out/cron-check.log` | B 的 cron 执行记录 | 否 |
-| `web/` | D 的静态看板源文件 | 是 |
-| `docs/` | 接口、技术方案和验收记录 | 是 |
-
-挂载统一为：`./conf:/etc/nginx/conf.d:ro`、`./out:/usr/share/nginx/html/data:ro`、`./data/logs:/logs:rw`。Nginx 不能修改 `access.log`；模拟日志生成器不能修改 `nginx_access.log`。两个分析输出目录互不覆盖，容器重建不得清理宿主机日志、报表或 `.env`。
-
-**HTTP 文件安全边界**：只允许看板访问所需的 `/data/summary.csv` 和 `/data/real/summary.csv`。禁止通过 HTTP 访问 `out/alert.log`、`out/cron-*.log`、`report.md`、任意 `.env`、脚本、临时文件以及其他非看板内容。D 应采用明确的路径白名单或等效配置并实际验证 HTTP 拒绝访问；仅依赖后缀拦截不足以覆盖所有敏感文件名。
-
-## 3. 公共 `.env.example`：八项变量（冻结）
-
-```dotenv
-WEB_PORT=8080
-WEB_INTERNAL_PORT=8080
-TOP_N=10
-DISK_THRESHOLD=80
-MEM_THRESHOLD=90
-APP_PASSWORD=
-HOST_UID=
-HOST_GID=
+```mermaid
+flowchart TD
+    A[环境初始化] --> B[公共环境配置]
+    A --> C[模拟日志生成]
+    B --> D[一键部署]
+    D --> E[Docker 镜像与 Compose 编排]
+    E --> F[Nginx 服务]
+    F --> G[真实访问日志]
+    C --> H[日志分析]
+    G --> H
+    H --> I[CSV 与 Markdown 报告]
+    I --> J[Web 看板]
+    F --> K[系统巡检]
+    K --> L[异常告警]
+    M[Cron] --> K
+    M --> H
+    M --> N[业务日志清理]
+    I --> O[报告归档]
 ```
 
-| 变量 | 规范 |
-| --- | --- |
-| `WEB_PORT` | 宿主机端口，十进制整数 1–65535；巡检 HTTP 使用它 |
-| `WEB_INTERNAL_PORT` | 容器内监听端口，默认 `8080`；Compose 端口映射、Nginx 监听、容器内部健康检查同源 |
-| `TOP_N` | 正整数，默认 `10`；命令行 `--top` 优先于配置 |
-| `DISK_THRESHOLD` | 磁盘使用率告警阈值百分比，默认 `80` |
-| `MEM_THRESHOLD` | 内存使用率告警阈值百分比，默认 `90` |
-| `APP_PASSWORD` | 仅本机 `.env` 中由 B 初始化生成，禁止写入 Git 或日志 |
-| `HOST_UID`、`HOST_GID` | 由本机 `id -u`、`id -g` 获取，容器以非 root 用户运行；公共模板留空 |
+## 2. 公共配置与文件接口
 
-**初始化与旧配置迁移规则**：
+### 2.1 环境变量
 
-1. `.env` 不存在时，从 `.env.example` 生成并填写随机 `APP_PASSWORD`、本机 UID/GID；首次生成样例日志。模板本身不写入当前用户 UID/GID。
-2. `.env` 已存在时不得整体覆盖，不得修改已有合法的 `APP_PASSWORD`、`WEB_PORT`、`TOP_N`、告警阈值及其他用户配置。
-3. 旧版 `.env` 缺少 `WEB_INTERNAL_PORT` 时追加 `8080`；已有合法端口保留，非法值报错或按约定修复并明确提示。缺失 UID/GID 时追加本机数值；已有合法值保留。`HOST_UID=0` 不符合非 root 运行要求，应提示并拒绝使用或修复。
-4. 初始化脚本不执行全目录 `chown -R`，不使用 `chmod 777`，不得在重复运行中改变已有数据的所有权或内容。权限冲突由 A/D 在独立测试环境中复现并处理。
-5. 每次迁移只修改确有必要的键；避免重复键、重复追加，保持脚本幂等。
+项目使用 `.env.example` 作为公共配置模板，由 `init.sh` 生成本地 `.env`。
 
-## 4. 模块命令行与文件接口
+| 变量 | 默认值 | 含义 |
+|---|---|---|
+| `WEB_PORT` | `8080` | 宿主机 Web 访问端口 |
+| `WEB_INTERNAL_PORT` | `8080` | 容器内部监听端口 |
+| `TOP_N` | `10` | 热门 URL 统计数量 |
+| `DISK_THRESHOLD` | `80` | 磁盘使用率告警阈值（%） |
+| `MEM_THRESHOLD` | `90` | 内存使用率告警阈值（%） |
+| `APP_PASSWORD` | 自动生成 | 应用初始化配置字段 |
+| `HOST_UID` | 当前用户 UID | 容器运行用户身份 |
+| `HOST_GID` | 当前用户 GID | 容器运行用户组身份 |
 
-### M1 · B：`init.sh`
+端口取值范围为 1–65535，告警阈值取值范围为 1–100，`TOP_N`、`HOST_UID` 和 `HOST_GID` 使用正整数。
 
-- `./init.sh`：检查 Bash / Docker / Compose v2 / awk 等依赖；创建 `conf/`、`data/logs/`、`out/`；准备 `.env`；缺少或为空的 `data/logs/access.log` 调用现有 `generate_logs.sh` 生成模拟日志。
-- `./init.sh --help`：只显示帮助，退出码 0，不修改文件。
-- 非法参数或必需参数缺值：输出用法，退出码 2。运行错误：明确提示，非零退出。
-- 已存在且非空的模拟日志不得覆盖；`generate_logs.sh` 失败应立即退出并提示。
-- 原有大部分功能已有第二周测试；第三周重点复验迁移后变量与 Compose 的配合。
+`.env` 文件权限为 `600`。重复初始化保留已有合法配置及非空模拟日志，并补充缺失的公共变量。
 
-### M2 · C：`analyze.sh`
+当前静态 Web 看板不使用 `APP_PASSWORD` 进行 HTTP 身份认证。
 
-- `./analyze.sh [--log PATH] [--top N] [--out DIR] [--help]`；`--out` 表示输出目录。
-- 默认分析 `data/logs/access.log` 到 `out/`；真实日志按以下方式独立分析：
+### 2.2 公共文件路径
+
+所有项目相对路径均以项目根目录为基准。
+
+| 路径 | 用途 |
+|---|---|
+| `conf/` | Nginx 外部配置片段 |
+| `templates/` | Nginx 配置模板 |
+| `data/logs/access.log` | 模拟访问日志 |
+| `data/logs/nginx_access.log` | 真实访问日志 |
+| `data/logs/error.log` | Nginx 错误日志 |
+| `out/summary.csv`、`out/report.md` | 模拟日志分析结果 |
+| `out/real/summary.csv`、`out/real/report.md` | 真实日志分析结果 |
+| `out/alert.log` | 异常告警记录 |
+| `out/cron-*.log` | 定时任务执行记录 |
+| `out/rotate-biz-log.log` | 业务日志清理记录 |
+| `out/history/` | 历史报告归档 |
+| `web/` | Web 看板静态资源 |
+
+模拟日志与真实日志独立存储、独立分析，并采用统一的统计指标与数据格式。
+
+### 2.3 容器挂载
+
+| 宿主机路径 | 容器路径 | 权限 |
+|---|---|---|
+| `./conf` | `/etc/nginx/conf.d` | 只读 |
+| `./out` | `/usr/share/nginx/html/data` | 只读 |
+| `./data/logs` | `/logs` | 读写 |
+
+日志及统计报告通过宿主机目录持久化存储，容器重启或重建后仍可访问已有数据。
+
+## 3. 核心模块接口
+
+### 3.1 环境初始化与日志生成
 
 ```bash
-./analyze.sh --log data/logs/nginx_access.log --top 10 --out out/real
+./init.sh
+./generate_logs.sh [--force]
 ```
 
-- 输出分别为相应目录的 `summary.csv` 和 `report.md`；支持标准 Combined 与末尾可选的 `rt=数字` 字段。拒绝无法识别的行并在报告中说明无效记录数，不将其计入六类有效请求指标。
-- `--help` 退出 0；非法参数/参数缺值退出 2；输入文件不存在、不可读、处理失败均返回非零并说明原因。
-- 必须能在 cron 的精简环境下运行，并且重复分析不造成重复追加或破坏另一组报告。
+`init.sh` 负责依赖检查、目录创建、环境配置初始化及模拟日志准备。
 
-### M3/M4 · D：Dockerfile、`compose.yml` 与看板
+当模拟日志不存在或为空时，自动调用 `generate_logs.sh`，生成 100000 条符合 Nginx Combined 格式的访问日志，覆盖最近七天的模拟请求。
 
-- 服务固定 `web`，容器名 `logops-web`；`/health` HTTP 200；镜像大小小于 300 MB，非 root 启动。
-- `docker compose config --quiet`、`docker compose up -d --build`、`docker compose ps` 以及重复启动需通过测试。
-- 运行时挂载 `conf/`、`out/` 为只读，`data/logs/` 为读写；Docker 日志轮转 `max-size: 10m`、`max-file: 3`；重启策略 `unless-stopped`。
-- 静态看板读取 `/data/summary.csv`（模拟）和 `/data/real/summary.csv`（真实），支持两种数据源切换；网页显示与 C 的 CSV / Markdown 统计一致。CSV 缺失、为空、结构不完整时需明确提示，不可静默把缺失数据伪装为准确数据。
-- 不能新增联网安装步骤（如 `apk add`、`pip install`）作为离线构建的必需条件。基础镜像需预先准备；D 已提供 `nginx:1.27-alpine` 离线归档并由 A 成功独立构建。
-- D 的第三周分支只提交 M4 和看板相关变更；不得复制替换 A 的 `deploy.sh` 或公共文件，不能重新引入旧 Flask/Python 文件和生成产物。
+初始化支持幂等执行。日志生成脚本默认保留已有非空日志，通过 `--force` 参数支持重新生成。
 
-### M5 · B：`check.sh` 与 cron
+### 3.2 日志分析
 
-- `./check.sh`：使用 `.env` 中的 `DISK_THRESHOLD` / `MEM_THRESHOLD` 检查磁盘与内存；检查 Compose `web` 是否运行；通过 **宿主机 `WEB_PORT`** 请求 `http://127.0.0.1:${WEB_PORT}/health` 并验证 HTTP 200。容器内部健康检查才使用 `WEB_INTERNAL_PORT`。
-- 任何关键巡检异常（包括服务停止）退出 1，所有检查正常退出 0；`--help` 退出 0，错误参数退出 2。非交互可运行，不向正常巡检写 `alert.log`。
-- `out/alert.log` 每条记录包含完整日期时间、检查项、实际值/状态、阈值或预期、原因；文件不得通过 HTTP 对外提供。
-- cron 运行计划：每日一次 `analyze.sh`、每 5 分钟一次 `check.sh`。脚本路径使用绝对路径，stdout/stderr 分别追加 `out/cron-analyze.log` 和 `out/cron-check.log`；保留非 LogOps 原有 crontab 内容。
-- cron 安装应幂等、可更新且可安全卸载 **仅由 LogOps 添加** 的条目；支持在测试环境实际触发并留下证据，不静默覆盖整个 crontab。
-- B/C/D 通过一次协调的服务停止与恢复测试验证异常告警，不互相重复停容器。
+```bash
+./analyze.sh [--log PATH] [--top N] [--out DIR]
+```
 
-### A · 组长：`deploy.sh`
+| 参数 | 含义 | 默认值 |
+|---|---|---|
+| `--log` | 输入日志路径 | `data/logs/access.log` |
+| `--top` | 热门 URL 统计数量 | `TOP_N` |
+| `--out` | 报告输出目录 | `out/` |
 
-- `./deploy.sh --help` 返回 0；非法参数返回 2；前置环境和运行失败返回非零并明确说明。
-- 正式流程：检查 Docker daemon 与 Compose、校验 `.env` 和必要目录 → 校验 Compose 配置 → 使用已准备的本地镜像构建 → 启动 `web` → 有界等待 `healthy` → 运行默认模拟日志分析并确认报告成功 → 输出 `http://localhost:${WEB_PORT}`。
-- 未初始化时明确提示先运行 `./init.sh`；不可随意覆盖 `.env`。健康等待须有超时及失败诊断。
-- 失败时仅回滚本次新建/改变且允许回滚的资源；不得删除用户数据、现有正常服务或执行 `docker compose down -v`。
-- `deploy.sh` 仅由 A 维护和提交，D 的第三周 PR 不得引入同名文件。
+`TOP_N` 的取值优先级为：
 
-## 5. `summary.csv` 数据契约（冻结）
+```text
+命令行参数 > 系统环境变量 > .env 配置 > 默认值 10
+```
 
-严格使用 UTF-8 三列长表：`metric,dimension,value`。值为非负整数；维度含逗号或双引号时按照 CSV 规则正确引号转义。模拟与真实日志使用完全相同的字段、口径。
+分析脚本支持标准 Combined 日志及包含请求处理时间 `rt` 字段的真实访问日志。
+
+通过 AWK 完成单次日志扫描、格式校验、时区转换和指标累计，基于同一份统计结果生成 `summary.csv` 和 `report.md`，实现统计口径统一。
+
+### 3.3 Docker 与 Web 服务
+
+| 配置项 | 规范 |
+|---|---|
+| 基础镜像 | `nginx:1.27-alpine` |
+| 项目镜像 | `logops-web:1.27` |
+| 构建方式 | 多阶段构建 |
+| Compose 项目 | `logops` |
+| 服务名称 | `web` |
+| 容器名称 | `logops-web` |
+| 运行身份 | `HOST_UID:HOST_GID` |
+| 重启策略 | `unless-stopped` |
+| 容器时区 | `Asia/Shanghai` |
+
+镜像构建阶段完成静态资源、配置模板及端口占位符校验。运行阶段根据环境变量动态渲染 Nginx 配置，并以非 root 用户启动服务。
+
+HTTP 接口如下。
+
+| 路径 | 返回内容 |
+|---|---|
+| `/` | Web 数据看板 |
+| `/health` | 服务健康状态，正常返回 HTTP 200 |
+| `/data/summary.csv` | 模拟日志统计数据 |
+| `/data/real/summary.csv` | 真实日志统计数据 |
+
+Web 看板支持两种日志数据源切换。统计数据目录采用路径白名单控制，健康检查请求不计入业务访问日志。
+
+详细容器化设计见 [Docker 容器化设计方案](docker-plan.md)。
+
+### 3.4 系统巡检
+
+```bash
+./check.sh
+./check.sh --verbose
+```
+
+默认模式仅输出异常信息，详细模式展示各巡检项的实际数值、配置阈值及判断结果。
+
+| 巡检项目 | 数据来源 | 异常判定 |
+|---|---|---|
+| 磁盘使用率 | `df -P /` | 超过磁盘阈值 |
+| 内存使用率 | `free -b` | 超过内存阈值 |
+| 容器状态 | `docker compose ps` | 服务未处于 `running` 状态或查询失败 |
+| HTTP 健康检查 | `curl` | 接口连接失败或返回码不为 200 |
+
+内存使用率按照总内存与可用内存计算。各巡检项的异常信息追加至 `out/alert.log`，正常巡检保留历史告警记录。
+
+### 3.5 一键部署
+
+```bash
+./deploy.sh
+```
+
+部署流程如下。
+
+```mermaid
+flowchart TD
+    A[环境与配置校验] --> B[Compose 配置校验]
+    B --> C[识别现有服务状态]
+    C --> D[镜像构建或服务复用]
+    D --> E[等待容器 healthy]
+    E --> F[验证宿主机健康接口]
+    F --> G[生成模拟日志报告]
+    G --> H[报告有效性校验]
+    H --> I[输出服务访问地址]
+```
+
+部署脚本根据现有容器状态选择执行方式。
+
+| 服务状态 | 处理方式 |
+|---|---|
+| 不存在 | 构建镜像并创建服务 |
+| 已运行且健康 | 复用服务并更新报告 |
+| 已停止 | 启动现有容器 |
+| 正在启动 | 等待健康检查通过 |
+| 配置变化、服务异常或属于其他工作目录 | 终止部署并提示原因 |
+
+通过容器所属工作目录与 Compose 配置摘要实现服务复用校验，通过报告更新时间、CSV 表头及必要统计字段验证分析结果。
+
+部署失败时，根据本次操作移除新建容器或恢复原有停止状态，保留镜像与宿主机持久化数据。
+
+### 3.6 退出码约定
+
+| 脚本 | `0` | `1` | `2` |
+|---|---|---|---|
+| `init.sh` | 初始化成功 | 运行失败 | 参数错误 |
+| `generate_logs.sh` | 生成或正常跳过 | 生成失败 | 参数错误 |
+| `analyze.sh` | 分析成功 | 运行失败 | 参数错误 |
+| `check.sh` | 巡检正常 | 巡检异常 | 参数、配置或依赖错误 |
+| `deploy.sh` | 部署成功 | 部署失败 | 参数错误 |
+
+上述脚本的 `--help` 参数正常执行时返回 `0`。
+
+## 4. 数据契约
+
+### 4.1 日志格式
+
+模拟访问日志采用标准 Nginx Combined 格式：
+
+```text
+IP - user [time] "method URL protocol" status bytes "referer" "user-agent"
+```
+
+真实访问日志在此基础上增加请求处理时间字段：
+
+```text
+IP - user [time] "method URL protocol" status bytes "referer" "user-agent" rt=0.000
+```
+
+日志分析以有效请求记录为统计对象，无效记录单独计数。
+
+### 4.2 CSV 统计接口
+
+`summary.csv` 统一采用 UTF-8 编码和三列长表结构：
+
+```csv
+metric,dimension,value
+```
 
 | `metric` | `dimension` | `value` |
-| --- | --- | --- |
+|---|---|---|
 | `total_requests` | `all` | 有效请求总数 |
-| `unique_ips` | `all` | 不同源 IP 数量 |
-| `top_url` | URL（含原有查询字符串） | URL 请求次数，最多 `TOP_N` 行 |
-| `status_code` | HTTP 状态码，如 `200` | 该状态码次数 |
-| `error_5xx` | 5xx 状态码，如 `500` | 对应 5xx 次数 |
-| `hourly` | `00`–`23`，固定 24 行 | **北京时间 UTC+8** 全部日期按小时段聚合的请求次数 |
+| `unique_ips` | `all` | 独立来源 IP 数量 |
+| `top_url` | 原始请求 URL | 对应 URL 请求次数 |
+| `status_code` | HTTP 状态码 | 对应状态码次数 |
+| `error_5xx` | 5xx 状态码 | 对应服务器错误次数 |
+| `hourly` | `00`–`23` | 对应小时的请求次数 |
 
-报告 `report.md` 除以上汇总外，还应有按 `YYYY-MM-DD HH:00` 分组的时间序列、5xx 详细记录、无效记录口径。C 的 V1.1 已在第二周补齐这些功能。
+统计结果遵循以下规则：
 
-**统计恒等式**：
+- URL 保留原始查询字符串，按照请求次数降序排列，同频时按照 URL 字符串排序。
+- 热门 URL 最多输出 `TOP_N` 条记录。
+- 时间统一转换至 UTC+8，小时统计固定输出 24 行。
+- 不存在 5xx 错误时，CSV 不生成 `error_5xx` 数据行。
+- CSV 特殊字符按照标准格式进行转义。
 
-1. `sum(status_code.value) == total_requests`。
-2. `sum(hourly.value) == total_requests`。
-3. `sum(error_5xx.value) == sum(status_code.value for 500–599)`。
-4. `unique_ips <= total_requests`；各 `top_url` 次数不大于 `total_requests`。
-5. 有效记录与无效记录统计口径明确；模拟与真实两组文件不可相互覆盖。
+### 4.3 数据一致性
 
-## 6. 第三周联调及验收责任
+日志分析过程中执行以下统计一致性校验：
 
-| 顺序 | 负责人 | 最小必要证据 |
-| --- | --- | --- |
-| 1 | A | 公共模板和本文档独立 PR 合并，B 获得冻结的八项变量 |
-| 2 | A + B | `init.sh` 干净引入主分支；新旧 `.env` 迁移、模拟日志与已有数据保护 |
-| 3 | D | Compose 基于主分支启动 `healthy`；非 root；端口一致；只读挂载与日志持久化 |
-| 4 | C + D | 真实日志分析产生 `out/real/`；两种看板数据源与 CSV 一致；告警/报告不能经 HTTP 泄漏 |
-| 5 | B + D | 一次服务停机、`check.sh` exit 1、写告警、恢复后 exit 0 |
-| 6 | B + C | cron 自动执行分析和巡检，检查运行日志和报告更新 |
-| 7 | A | `deploy.sh` 端到端成功、失败回滚及最终演示；按任务书统一总验收 |
+$$
+\text{原始日志行数}=\text{有效请求数}+\text{无效记录数}
+$$
 
-第二周已经通过的 C 10 万行手工核验、CSV 特殊字符、日期小时和构造 `rt` 测试，及 D 的原版镜像离线构建、体积、UID1000、首页、健康检查和独立日志写入测试，第三周不要求无意义重复；重点验证模块间实际连接。
+$$
+\sum \text{status\_code.value}=\text{total\_requests}
+$$
 
-## 7. Git 与安全边界
+$$
+\sum \text{hourly.value}=\text{total\_requests}
+$$
 
-- B、C、D 从最新 `main` 建功能分支，通过 PR 审核；公共 `.env.example`、本接口文档和 `deploy.sh` 由 A 维护。
-- B 的旧 `feature/init` 和 D 的旧历史分支存在与 `main` 无关的差异，**禁止未经文件范围核查直接整体合并**；应选择性提取目标文件并确认无冲突。
-- 不提交 `.env`、密码、`data/logs/*.log`、`out/*.csv`、`out/*.md`、`out/*.log`、镜像归档或其他运行产物；保留 `data/logs/.gitkeep` 和 `out/.gitkeep`。
-- 不借助在线 API/CDN 运行，构建所需基础镜像应离线可用；全部核心自动化使用 Bash 与 Linux 基本命令及 Docker/Compose。
-- 禁止用 `chmod 777`、无条件递归 `chown`、无边界删除、覆盖 crontab 等方式掩盖权限或集成问题。
+$$
+\sum \text{error\_5xx.value}=\sum_{s=500}^{599}N_s
+$$
 
-> **维护规则**：A 修改公共接口时记录版本并提前通知 B/C/D；各成员只在职责对应文件内改动。任何“已完成”状态都应由脚本输出、截图或代码审核支撑。
+其中，$N_s$ 为对应 HTTP 状态码的请求次数。
+
+独立 IP 数量及热门 URL 请求次数之和均不超过有效请求总数。
+
+Markdown 报告在六类核心指标的基础上提供日期小时趋势、无效记录统计及 5xx 错误明细。
+
+## 5. 自动化运维接口
+
+### 5.1 Cron 定时任务
+
+```bash
+./install_cron.sh
+./uninstall_cron.sh
+```
+
+| Cron 表达式 | 执行内容 | 运行记录 |
+|---|---|---|
+| `*/5 * * * *` | 系统巡检 | `out/cron-check.log` |
+| `0 0 * * *` | 模拟日志分析、真实日志分析及报告归档 | `out/cron-analyze.log` |
+| `0 0 * * *` | 业务日志清理 | `out/cron-rotate-biz.log` |
+
+每日分析任务按照模拟日志分析、真实日志分析、报告归档的顺序执行。
+
+Cron 任务使用绝对路径及统一标记块进行管理，支持幂等安装、任务更新和独立卸载，保留当前用户其他定时任务。
+
+### 5.2 业务日志清理与报告归档
+
+| 功能 | 实现文件 | 管理策略 |
+|---|---|---|
+| 业务日志清理 | `rotate_biz_logs.sh` | 清理七天前自然日零点及以前的过期业务日志 |
+| 报告归档 | `rotate_reports.sh` | 保留当天及此前六个自然日的历史报告 |
+| 容器日志轮转 | `compose.yml` | `json-file` 驱动，单文件 `10m`，最多 3 个文件 |
+
+业务日志清理限定在 `data/logs/` 顶层普通 `.log` 文件，保护当前模拟访问日志、真实访问日志、错误日志及子目录，并提供 `--dry-run` 预览模式。
+
+报告归档同时保存模拟日志与真实日志的 CSV 和 Markdown 报告，采用独立时间目录支持同一天内多次归档。
+
+```text
+out/history/
+└── YYYY-MM-DD/
+    └── HH-MM-SS.XXXXXX/
+        ├── summary.csv
+        ├── report.md
+        └── real/
+            ├── summary.csv
+            └── report.md
+```
+
+归档采用复制方式，当前统计报告继续提供给 Web 看板使用。
+
+## 6. 工程自动化与维护规范
+
+### 6.1 Makefile
+
+| 命令 | 功能 |
+|---|---|
+| `make build` | 构建 Web 镜像 |
+| `make up` | 执行一键部署 |
+| `make check` | 执行系统巡检 |
+| `make report` | 生成默认日志报告 |
+
+### 6.2 自动化测试
+
+```bash
+./test_deploy.sh
+```
+
+部署测试脚本通过模拟外部命令验证部署控制流程，覆盖参数校验、首次部署、重复部署、配置变更、健康检查、报告校验及失败回滚等场景。
+
+自动化测试与实际 Docker 集成测试共同构成部署模块的验证体系。
+
+### 6.3 版本管理
+
+项目以 GitHub `main` 分支作为正式交付基线，各模块通过独立分支及 Pull Request 完成开发、审核与集成。
+
+源代码、公共配置模板及技术文档纳入版本控制。本地环境配置、访问日志、生成报告、运行记录及历史归档由 `.gitignore` 管理。
+
+公共接口变更时，同步更新相关模块实现及技术文档。
