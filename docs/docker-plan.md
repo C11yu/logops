@@ -1,89 +1,119 @@
-# LogOps · D 模块技术方案（M4 交付版）
+# LogOps Docker 容器化设计方案
 
-> 交付分支：`release/m4-docker`（PR #6）
-> 里程碑：M4 —— Compose 编排、非 root 运行、数据持久化、静态看板、HTTP 暴露面收敛、健康检查与日志轮转
-> 对齐：《LogOps 模块接口约定》v3.0；公共文件（`README.md`、`.env.example`、`.gitignore`、`docs/interface-contract.md`、组长 `deploy.sh`）不在本分支修改。
+| 文档属性 | 内容 |
+|---|---|
+| 适用项目 | LogOps：基于 Shell 与 Docker 的日志分析服务 |
+| 项目仓库 | `C11yu/logops` |
 
----
+本文档说明 LogOps 的镜像构建、容器编排、运行配置、数据持久化及 Web 服务设计，与 [模块接口规范](interface-contract.md) 共同构成项目技术文档。
 
-## 1. 架构总览
+## 1. 容器化架构
 
-单一 Nginx 容器承担三件事：托管静态看板、对外只提供两份统计结果 CSV、输出真实访问日志供后续分析。
+系统采用宿主机日志处理与容器化 Web 服务相结合的架构。日志生成、统计分析及自动化运维由宿主机 Shell 脚本完成，Nginx 容器负责静态看板托管、统计数据提供及真实访问日志记录。
 
+```mermaid
+flowchart LR
+    subgraph HOST[Linux 宿主机]
+        A[模拟访问日志]
+        B[真实访问日志]
+        C[Shell / AWK 日志分析]
+        D[CSV 统计结果]
+        E[Markdown 分析报告]
+        F[部署与巡检脚本]
+
+        A --> C
+        B --> C
+        C --> D
+        C --> E
+    end
+
+    subgraph DOCKER[Docker 容器]
+        G[Nginx]
+        H[Web 静态看板]
+        G --> H
+    end
+
+    D -->|只读挂载| G
+    G -->|日志写入| B
+    F -->|Compose 与健康检查| G
+    I[浏览器] <-->|HTTP| G
 ```
-浏览器 ──HTTP──> Nginx(容器 logops-web)
-                     ├── 静态看板 ──> web/（构建时打进镜像）
-                     ├── /data/*.csv ─> ./out（只读挂载，C 的分析结果）
-                     └── 访问/错误日志 ─> ./data/logs（可写挂载）
-```
 
-Week 1 的 Flask 后端已整体下线：看板只需要读 CSV，不需要服务端渲染，单容器省去进程管理与跨容器网络。
+单 Nginx 容器能够满足静态数据展示需求，减少额外服务依赖及跨容器通信开销。
 
-**服务与容器命名**
+主要服务配置如下：
 
-| 项 | 值 |
-| --- | --- |
-| Compose 项目名 | `logops` |
-| 服务名 | `web` |
-| 容器名 | `logops-web` |
-| 镜像 | `logops-web:1.27` |
+| 配置项 | 配置值 |
+|---|---|
 | 基础镜像 | `nginx:1.27-alpine` |
+| 项目镜像 | `logops-web:1.27` |
+| Compose 项目 | `logops` |
+| 服务名称 | `web` |
+| 容器名称 | `logops-web` |
 | 重启策略 | `unless-stopped` |
+| 运行时区 | `Asia/Shanghai` |
 
-## 2. 分支边界与公共文件
+## 2. Docker 镜像构建
 
-- D 模块通过 `release/m4-docker` 分支提交 PR #6，由 A（组长）审核后合并至 `main`。
-- **不修改**：`.env.example`、`docs/interface-contract.md`、`README.md`、`.gitignore`、组长 `deploy.sh`。
-- **不提交**：`.env`、`data/logs/*.log`、本地联调用的 `out/*.csv`、截图。
-- C 模块的 `analyze.sh`（日志分析、生成 `report.md`/`summary.csv`）与 `generate_logs.sh`（造模拟日志）归属 `feature/analyze` 分支，D 交付分支不携带。
-- D 模块相关文件如下：
+### 2.1 多阶段构建
 
-```
-.dockerignore
-Dockerfile
-compose.yml
-entrypoint.sh
-templates/nginx.conf.tpl
-templates/default.conf.tpl
-conf/README.md
-web/index.html
-web/style.css
-web/app.js
-docs/docker-plan.md
-```
+Dockerfile 采用多阶段构建，将构建期资源校验与运行期镜像组织分离。
 
-## 3. 镜像实现（Dockerfile）
-
-```dockerfile
-FROM nginx:1.27-alpine
-ENV WEB_INTERNAL_PORT=8080
-
-COPY templates/nginx.conf.tpl   /etc/nginx/templates/nginx.conf.tpl
-COPY templates/default.conf.tpl /etc/nginx/templates/default.conf.tpl
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod 0755 /usr/local/bin/entrypoint.sh
-COPY web/ /usr/share/nginx/html/
-
-EXPOSE 8080
-
-HEALTHCHECK --interval=30s --timeout=3s --retries=3 --start-period=10s \
-  CMD wget -q -O /dev/null "http://127.0.0.1:${WEB_INTERNAL_PORT}/health" || exit 1
-
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["nginx", "-c", "/tmp/nginx/conf/nginx.conf", "-g", "daemon off;"]
+```mermaid
+flowchart LR
+    A[nginx:1.27-alpine] --> B[Builder 阶段]
+    subgraph BUILD[构建阶段]
+        B --> C[复制静态资源与配置模板]
+        C --> D[资源完整性及端口占位符检查]
+        D --> E[统一文件权限]
+    end
+    E --> F[Final 阶段]
+    A --> F
+    subgraph RUN[运行阶段]
+        F --> G[复制运行所需文件]
+        G --> H[配置入口与健康检查]
+        H --> I[logops-web:1.27]
+    end
 ```
 
-| 约束 | 落实方式 |
-| --- | --- |
-| 固定版本 | 基础镜像 `nginx:1.27-alpine`，不使用 `latest` |
-| 构建期不联网 | 无 `apk add`、无 `pip`；模板渲染用镜像自带 busybox `sed` |
-| 镜像体积 | 实测 `logops-web:1.27` = **73.7 MB** |
-| 运行身份 | 镜像内不建用户、不写 `USER`；身份由 Compose `user:` 运行期注入 |
-| 配置写入 | 模板渲染到 `/tmp/nginx/conf/`，不改写 `/etc/nginx`，也不写宿主机只读 `conf/` |
-| 健康检查 | `HEALTHCHECK` 内嵌 Dockerfile，脱离 Compose 单独 `docker run` 也有 health 状态 |
-| 页面随镜像 | `COPY web/`；`out/` 只作为 `/data` 的 CSV 来源，不作为站点根目录 |
+| 构建阶段 | 主要职责 |
+|---|---|
+| Builder | 静态资源、配置模板、入口脚本及端口占位符校验，统一文件权限 |
+| Final | 复制运行所需资源，配置启动入口及容器健康检查 |
 
-## 4. Compose 编排（compose.yml）
+构建阶段检查 `web/index.html`、`web/style.css`、`web/app.js`、Nginx 配置模板及入口脚本是否存在，并确认站点配置包含有效的端口占位符。
+
+最终镜像通过 `COPY --from=builder` 获取经过校验的运行资源，实现构建与运行职责分离。
+
+### 2.2 镜像资源与权限
+
+| 镜像路径 | 内容 |
+|---|---|
+| `/usr/share/nginx/html/` | Web 看板静态资源 |
+| `/etc/nginx/templates/` | Nginx 配置模板 |
+| `/usr/local/bin/entrypoint.sh` | 容器入口脚本 |
+| `/tmp/nginx/conf/` | 运行期配置文件 |
+| `/tmp/nginx/cache/` | Nginx 临时文件 |
+
+静态资源及配置模板文件权限统一为 `644`，相关目录权限为 `755`，入口脚本权限为 `755`。
+
+通过构建期权限规范，使镜像资源能够在非 root 运行环境下正常读取，降低宿主机文件权限差异对镜像构建和容器启动的影响。
+
+### 2.3 离线构建
+
+项目使用指定版本的 Alpine Nginx 基础镜像，配置渲染及健康检查依赖镜像自带的 `sed` 和 `wget`。
+
+构建过程无额外软件包安装步骤，Web 看板不依赖外部 CDN 或远程 API。基础镜像提前准备后，可支持离线构建与部署。
+
+`.dockerignore` 排除本地环境配置、日志、分析报告、Git 元数据及相关非运行资源，控制构建上下文范围。
+
+## 3. 容器编排与运行配置
+
+### 3.1 Docker Compose 编排
+
+`compose.yml` 统一管理服务构建、运行身份、端口映射、数据挂载和容器日志策略。
+
+核心配置如下：
 
 ```yaml
 name: logops
@@ -97,25 +127,16 @@ services:
     container_name: logops-web
     restart: unless-stopped
 
-    # 非 root：运行期把宿主机身份注入容器，镜像内不写死用户
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
 
     ports:
       - "${WEB_PORT:-8080}:${WEB_INTERNAL_PORT:-8080}"
-
-    environment:
-      TZ: Asia/Shanghai
-      WEB_INTERNAL_PORT: "${WEB_INTERNAL_PORT:-8080}"
-      TOP_N: "${TOP_N:-10}"
-      DISK_THRESHOLD: "${DISK_THRESHOLD:-80}"
-      MEM_THRESHOLD: "${MEM_THRESHOLD:-90}"
 
     volumes:
       - ./conf:/etc/nginx/conf.d:ro
       - ./out:/usr/share/nginx/html/data:ro
       - ./data/logs:/logs:rw
 
-    # 健康检查在 Dockerfile 中定义，此处不重复
     logging:
       driver: json-file
       options:
@@ -123,191 +144,221 @@ services:
         max-file: "3"
 ```
 
-要点：
+环境变量由项目公共配置统一管理，容器健康检查定义在 Dockerfile 中。
 
-1. **身份兜底**：`HOST_UID`/`HOST_GID` 未传入时回退 `1000:1000`，插值为空不会退回 root。
-2. **端口兜底**：`WEB_PORT`、`WEB_INTERNAL_PORT` 未传入时回退 `8080`。
-3. **挂载方向固定**：`conf`、`out` 只读（`:ro`），只有 `logs` 可写（`:rw`）。只读是验收项：容器往只读目录写必须报 `Read-only file system`。
-4. **日志轮转**：json-file 驱动，单文件 10 MB、最多 3 份，防容器日志涨满磁盘。
+### 3.2 非 root 运行
 
-## 5. 非 root 运行与端口注入
-
-### 5.1 非 root
-
-- 镜像内不建用户、不写 `USER`，运行身份完全由 Compose 注入：
+容器运行身份由 Compose 动态注入：
 
 ```yaml
 user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
 ```
 
-- 实测（本机 UID/GID 均 1000）：`Config.User=1000:1000`；容器内 `ps` 显示 nginx 主进程（PID 1）与 worker 全部属主 `1000`，非 root。
-- `HOST_UID`/`HOST_GID` 经 Compose 插值后落到 `Config.User`，不会出现在 `Env` 列表里——验收看 `Config.User`，不要看环境变量。
-- 隔离原则：`HOST_UID`/`HOST_GID` 不得在编排里写死；换机器只改 `.env`。
+`init.sh` 根据宿主机当前用户获取 UID 和 GID，并写入 `.env`。
 
-### 5.2 端口三处同源
+Nginx 配置将 PID 文件、临时文件及动态配置集中存放在 `/tmp/nginx/`，真实访问日志与错误日志写入宿主机可写挂载目录。
 
+该方案将容器运行身份与镜像构建分离，便于在不同宿主机环境下部署，同时避免以 root 身份运行业务服务。
+
+### 3.3 动态端口配置
+
+宿主机访问端口与容器内部监听端口分别由 `WEB_PORT` 和 `WEB_INTERNAL_PORT` 控制。
+
+```mermaid
+flowchart TD
+    A[.env] --> B[WEB_PORT]
+    A --> C[WEB_INTERNAL_PORT]
+
+    B --> D[宿主机访问端口]
+    C --> E[Compose 容器端口映射]
+    C --> F[Nginx listen 配置]
+    C --> G[Dockerfile HEALTHCHECK]
+
+    E --> H[Nginx 服务]
+    F --> H
+    G --> H
 ```
-.env  WEB_INTERNAL_PORT
-  ├─ 模板 templates/default.conf.tpl → listen __WEB_INTERNAL_PORT__（entrypoint 用 sed 渲染）
-  ├─ compose.yml ports: "${WEB_PORT:-8080}:${WEB_INTERNAL_PORT:-8080}"
-  └─ Dockerfile HEALTHCHECK 里的 ${WEB_INTERNAL_PORT}（运行期 shell 展开）
+
+容器启动时，`entrypoint.sh` 使用 `sed` 将配置模板中的端口占位符 `__WEB_INTERNAL_PORT__` 替换为实际端口。
+
+渲染后的配置文件存放在 `/tmp/nginx/conf/`，保持镜像内原始模板及宿主机挂载配置不变。
+
+Nginx 通过以下命令以前台进程方式运行：
+
+```bash
+nginx -c /tmp/nginx/conf/nginx.conf -g "daemon off;"
 ```
 
-- 宿主机对外端口由 `WEB_PORT` 控制，容器内监听端口由 `WEB_INTERNAL_PORT` 控制。
-- M4 实测：`WEB_PORT` 改为 `8081` 重建后，映射变为 `0.0.0.0:8081->8080/tcp`，访问 `/data/real/summary.csv` 返回 200；改回 `8080` 后恢复正常。
-- 渲染机制：`entrypoint.sh` 把模板渲染到 `/tmp/nginx/conf/`（`/tmp` 为 1777，任意非 root UID 可建子目录），启动参数 `nginx -c /tmp/nginx/conf/nginx.conf`，全程不写 `/etc/nginx`，也不写宿主机只读 `conf/`。
-- 入口脚本校验：端口必须是纯数字、必须在 1–65535、渲染后不得残留 `__WEB_INTERNAL_PORT__`，任一失败非零退出。
+默认内部监听端口、Compose 端口映射及容器健康检查使用统一配置来源。
 
-## 6. 目录与挂载
+## 4. 数据持久化与日志管理
 
-| 宿主机 | 容器内 | 权限 | 用途 |
-| --- | --- | --- | --- |
-| `./conf` | `/etc/nginx/conf.d` | `ro` | 片段级配置，容器只复制不写入 |
-| `./out` | `/usr/share/nginx/html/data` | `ro` | 提供 `/data/summary.csv`、`/data/real/summary.csv` |
-| `./data/logs` | `/logs` | `rw` | Nginx 写 `nginx_access.log`、`error.log` |
+### 4.1 数据挂载
 
-- 站点根目录 `/usr/share/nginx/html` 由镜像提供（`web/`），不把 `out/` 挂成站点根：`out/` 是 C 产出的应用数据，不是代码。
-- 隔离规则：Nginx 只写 `/logs/nginx_access.log` 与 `/logs/error.log`，不碰 `data/logs/access.log`（C 的模拟日志）。
-- `conf/` 只放 `map`/`upstream`/`log_format` 片段，禁止 `server { listen ... }`（否则与渲染出的默认 server 抢端口，报 `duplicate listen`）。详见 `conf/README.md`。
+系统采用 Bind Mount 实现宿主机与容器的数据共享。
 
-## 7. Nginx 配置与 HTTP 暴露面
+| 宿主机路径 | 容器路径 | 权限 | 用途 |
+|---|---|---|---|
+| `./conf` | `/etc/nginx/conf.d` | `ro` | 外部配置片段 |
+| `./out` | `/usr/share/nginx/html/data` | `ro` | 日志统计结果 |
+| `./data/logs` | `/logs` | `rw` | 真实访问日志与错误日志 |
 
-### 7.1 主配置（nginx.conf.tpl）
+配置与统计结果使用只读挂载，日志目录使用读写挂载。
 
-- `worker_processes auto`；不写 `user` 指令（容器本身以非 root UID 运行，该指令无意义且会触发告警）。
-- `error_log /logs/error.log warn`；`pid /tmp/nginx/nginx.pid`。
-- `main` 日志格式：`$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent" rt=$request_time`。
-- `access_log /logs/nginx_access.log main`；非 root 下 client_body/proxy/fastcgi/uwsgi/scgi 临时目录全部指向 `/tmp/nginx/cache/`。
-- include 链路：`/etc/nginx/mime.types` → `/tmp/nginx/conf/default.conf` → `/tmp/nginx/conf/conf.d/*.conf`。
+Web 程序代码随镜像发布，业务数据存放在宿主机，实现程序与数据分离。容器停止、重启或重建后，宿主机日志及报告继续保留。
 
-### 7.2 白名单（default.conf.tpl）
+### 4.2 Nginx 日志设计
 
-对外只暴露两份统计 CSV，其余一律拒绝。nginx 匹配优先级：`=` 精确 > `^~` 前缀 > 正则。
+系统区分模拟访问日志、真实访问日志及错误日志。
 
-| 规则 | 作用 | 响应 |
-| --- | --- | --- |
-| `location = /health` | 健康检查探针，`access_log off` 不污染业务日志 | 200 `ok` |
-| `location = /data/summary.csv` | 模拟数据，`no-store`，`text/csv` | 文件存在 200，缺失 404 |
-| `location = /data/real/summary.csv` | 真实数据，同上 | 文件存在 200，缺失 404 |
-| `location ^~ /data/` | `/data/` 下其他文件（`report.md`、日志、其他 CSV）兜底拒绝 | 403 |
-| `location /` | 看板静态资源 | `try_files $uri $uri/ =404` |
-| `location ~ ^/\.` | 隐藏文件（`.env`、`.git` 等） | 404 |
-| `location ~* \.(log\|bak\|sh\|conf\|tpl\|template\|md)$` | 日志、脚本、配置、模板、文档兜底拦截 | 403 |
+| 日志文件 | 生成方式 | 用途 |
+|---|---|---|
+| `data/logs/access.log` | Shell 日志生成脚本 | 模拟日志分析 |
+| `data/logs/nginx_access.log` | Nginx | 真实访问日志分析 |
+| `data/logs/error.log` | Nginx | 服务异常记录 |
 
-M4 实测回归（`http://127.0.0.1:8080`）：
+真实访问日志采用扩展 Combined 格式，在标准访问日志字段基础上增加请求处理时间：
 
-| 路径 | 状态码 |
-| --- | --- |
-| `/data/summary.csv` | 200 |
-| `/data/real/summary.csv` | 200 |
-| `/data/report.md` | 403 |
-| `/data/nginx_access.log` | 403 |
-| `/report.md` | 403 |
+```nginx
+log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                'rt=$request_time';
+```
 
-## 8. 日志
+模拟日志与真实日志使用独立文件存储，统一由 `analyze.sh` 处理。
 
-| 文件 | 写入方 | 说明 |
-| --- | --- | --- |
-| `data/logs/access.log` | C 的模拟日志生成器（C 分支） | 10 万行模拟日志，Nginx 只读不写 |
-| `data/logs/nginx_access.log` | Nginx（`main` 格式，含 `rt=$request_time`） | 真实访问日志，追加写 |
-| `data/logs/error.log` | Nginx | `warn` 级别 |
+健康检查接口关闭访问日志记录，避免周期性探测影响业务请求统计。
 
-- `/health` 配 `access_log off`，30 秒一次的探测不写入业务日志，避免总请求数与 `unique_ips` 被虚高。
-- 容器重建后日志仍在（bind mount 到宿主机）；`docker compose down`（不带 `-v`）不丢数据。
-- 容器日志轮转：json-file `max-size: 10m`、`max-file: 3`（`docker inspect .HostConfig.LogConfig` 实测一致）。
+### 4.3 日志轮转与数据保留
 
-## 9. 静态看板与 CSV 契约
+项目针对不同数据对象采用相应的存储管理策略。
 
-### 9.1 看板
+| 数据对象 | 管理方式 |
+|---|---|
+| Docker 容器运行日志 | `json-file` 日志驱动，单文件 `10m`，最多 3 个文件 |
+| 过期业务日志 | `rotate_biz_logs.sh` 按自然日及文件修改时间清理 |
+| 当前访问日志与错误日志 | 保留供系统运行与统计分析 |
+| 历史分析报告 | `rotate_reports.sh` 按自然日归档，保留最近七个自然日 |
 
-- 三件套 `web/index.html`、`web/style.css`、`web/app.js` 随镜像发布到站点根；无在线 CDN、外部字体或远程 API，样式与小时柱状图全部本地实现。
-- 数据源（`app.js` 内常量）：
+Docker 日志轮转由容器运行环境负责，业务日志清理与报告归档由宿主机 Cron 定时任务执行。
 
-| 数据源 | 路径 | 标签 |
-| --- | --- | --- |
-| 模拟 | `data/summary.csv` | 模拟日志 access.log |
-| 真实 | `data/real/summary.csv` | 真实日志 nginx_access.log |
+## 5. Nginx 服务与 Web 看板
 
-- `fetch` 带 `?t=<时间戳>` + `no-store`，刷新即最新；真实 CSV 缺失时页面给出明确占位提示，不白屏。
+### 5.1 HTTP 接口管理
 
-### 9.2 CSV 契约
+Nginx 托管 Web 静态资源，并为看板提供两份结构统一的统计 CSV。
 
-严格按接口约定第 5 节实现，前端**不使用 `split(',')` 解析整行**，走完整 CSV 解析器（支持引号、字段内逗号、`""` 转义、CRLF）。
+| HTTP 路径 | 用途 | 响应规则 |
+|---|---|---|
+| `/` | Web 看板 | 正常返回 200 |
+| `/health` | 健康检查 | 返回 200 及 `ok` |
+| `/data/summary.csv` | 模拟日志统计数据 | 文件存在返回 200，缺失返回 404 |
+| `/data/real/summary.csv` | 真实日志统计数据 | 文件存在返回 200，缺失返回 404 |
+| `/data/` 下其他文件 | 非公开运行数据 | 返回 403 |
 
-| metric | 前端呈现 |
-| --- | --- |
-| `total_requests` | KPI「总请求数」，所有占比分母 |
-| `unique_ips` | KPI「独立 IP」 |
-| `top_url` | 「请求量 TOP N」表（降序，显示占比） |
-| `status_code` | 「HTTP 状态码分布」：2xx/3xx/4xx/5xx 分组卡片 + 明细表 |
-| `error_5xx` | 「5xx 错误明细」表（占 5xx 合计比例） |
-| `hourly` | 「按小时请求趋势」24 根柱（`00`–`23`，北京时间，缺行补 0） |
+统计数据接口采用精确路径匹配，其他 `/data/` 请求统一拒绝。
 
-页面内置自校验区：`sum(status_code)=total_requests`、`sum(hourly)=total_requests`、`sum(error_5xx)=5xx 状态码合计`，另附 `TOP N 最大值 ≤ 总请求数`、`unique_ips ≤ 总请求数`。任一不等显示「不一致」并保留左右值，不阻断渲染。
+该设计使 Web 看板能够正常读取分析结果，同时限制通过 HTTP 访问完整 Markdown 报告、告警记录、历史归档及其他运行文件。
 
-CSV 路径与生成方（C 侧产出，D 只负责只读提供）：
+### 5.2 双数据源展示
 
-| 文件 | 生成方 | 页面入口 |
-| --- | --- | --- |
-| `out/summary.csv` | C 分析脚本（模拟日志） | 「模拟日志」 |
-| `out/real/summary.csv` | C 分析脚本（真实日志） | 「真实日志」 |
+Web 看板采用 HTML、CSS 和 JavaScript 实现，所有静态资源均随镜像发布。
 
-## 10. 环境变量
+```mermaid
+flowchart TD
+    A[模拟日志 access.log] --> C[analyze.sh]
+    B[真实日志 nginx_access.log] --> C
 
-| 变量 | 来源 | 作用 | Compose 兜底 |
-| --- | --- | --- | --- |
-| `WEB_PORT` | `.env` | 宿主机对外端口 | `:-8080` |
-| `WEB_INTERNAL_PORT` | `.env` | 容器内 Nginx 监听端口，模板渲染 + 映射 + 健康检查三处同源 | `:-8080` |
-| `HOST_UID` / `HOST_GID` | `.env`（B 的 `init.sh` 用 `id -u`/`id -g` 生成） | Compose `user:` 插值 | `:-1000` |
-| `TOP_N` | `.env` | 展示前 N 个 URL（C 使用，本容器仅透传） | `:-10` |
-| `DISK_THRESHOLD` / `MEM_THRESHOLD` | `.env` | 巡检阈值（B 的巡检脚本） | `:-80` / `:-90` |
-| `TZ` | `compose.yml` | 固定 `Asia/Shanghai` | — |
-| `APP_PASSWORD` | `.env`（B 随机生成） | 保留字段，静态方案暂不使用 | — |
+    C --> D[out/summary.csv]
+    C --> E[out/real/summary.csv]
 
-说明：`WEB_INTERNAL_PORT`、`HOST_UID` 和 `HOST_GID` 已纳入公共接口 v3.0，并在 `main` 分支的 `.env.example` 中定义。`init.sh` 负责在本地 `.env` 中填充实际 UID/GID；Compose 提供默认值作为兜底机制。实际部署应使用有效的非 root UID/GID，`.env` 不纳入 Git 版本管理。
+    D --> F[Nginx CSV 接口]
+    E --> F
 
-## 11. 健康检查
+    F --> G[JavaScript CSV 解析]
+    G --> H[指标统计模型]
+    H --> I[数据可视化]
+    H --> J[统计一致性校验]
+```
 
-- 地址：`http://127.0.0.1:${WEB_INTERNAL_PORT}/health`，返回 200 + 纯文本 `ok`。
-- 参数：`interval 30s`、`timeout 3s`、`retries 3`、`start_period 10s`。
-- 不查磁盘、不查上游、不写访问日志。
-- 验证：`docker compose ps` 显示 `(healthy)`；`docker inspect --format '{{.State.Health.Status}}' logops-web` 为 `healthy`。
+看板支持模拟日志和真实日志两种数据源切换，展示以下统计指标。
 
-## 12. M4 验收记录
+| 指标 | 展示方式 |
+|---|---|
+| `total_requests` | 总请求数 |
+| `unique_ips` | 独立 IP 数量 |
+| `top_url` | 热门 URL 排名及请求占比 |
+| `status_code` | HTTP 状态码分布 |
+| `error_5xx` | 5xx 错误统计及明细 |
+| `hourly` | 24 小时请求趋势柱状图 |
 
-| 编号 | 验证项 | 命令 / 动作 | 实测结果 |
-| --- | --- | --- | --- |
-| B1 | Compose 配置解析 | `docker compose config -q` | 解析通过，无插值告警 |
-| B2 | 非 root 身份 | `docker inspect logops-web --format '{{.Config.User}}'`；`docker exec logops-web ps -o user,pid,comm` | `1000:1000`；主进程与 worker 全部 `1000` |
-| B3 | 挂载权限 | `docker inspect ... {{range .Mounts}}` | conf/out 为 `ro`，logs 为 `rw` |
-| B4 | 只读真实生效 | 容器内 `touch` 只读目录 | 两处均报 `Read-only file system` |
-| B5 | 日志可写 | 容器内写 `/logs/.wtest` | 成功，文件落到宿主机 `data/logs/` |
-| B6 | 健康状态 | `docker compose ps` | `Up (healthy)` |
-| B7 | HTTP 白名单 | 五条路径 `curl` 状态码 | 两份 CSV 200；`report.md`、访问日志、根级 `report.md` 均 403 |
-| B8 | 动态宿主机端口 | `WEB_PORT=8081` 重建 | 映射 `8081->8080`，CSV 200；改回 8080 恢复 |
-| B9 | 重启持久性 | `docker compose restart` | healthy、CSV 200；两份 CSV 882/638 字节不变；日志追加增长 |
-| B10 | 强制重建持久性 | `docker compose up -d --force-recreate` | 新容器 healthy、CSV 200；CSV 不变，日志 13151 字节保留 |
-| B11 | 日志轮转 | `docker inspect .HostConfig.LogConfig` | json-file，`max-size=10m`，`max-file=3` |
-| B12 | 离线构建 | Dockerfile 无 `apk add`/`pip` | 仅用镜像自带 `sed`/`wget` |
-| B13 | 镜像体积 | `docker images logops-web:1.27` | 73.7 MB |
+前端通过独立 CSV 解析逻辑处理引号、字段内逗号及转义字符，并通过 `fetch` 请求最新统计结果。
 
-本机基线（重启/重建前后对照）：`out/summary.csv` 882 字节、`out/real/summary.csv` 638 字节；`nginx_access.log` 12683 → 13034（重启后）→ 13151（重建后）。
+### 5.3 前端数据一致性校验
 
-**故障排查备忘**：宿主机 `curl 127.0.0.1` 返回 `000` 而容器内 `wget` 正常，是宿主侧 docker-proxy / nftables 转发规则失效，不是容器故障。诊断顺序：`docker compose ps` 看状态 → `docker exec logops-web wget -q -O /dev/null http://127.0.0.1:8080/health` 区分内外 → 容器内正常则 `sudo systemctl restart docker && docker compose up -d` 重建转发规则。注意 `127.0.0.1` 走 docker-proxy 用户态代理，不进 prerouting DNAT，本机自测 nft 计数器不涨；从 Windows 访问 `http://192.168.67.130:8080` 才命中计数。
+在 Shell 分析阶段完成统计一致性检查的基础上，Web 看板进一步验证：
 
-## 13. 对接 B / C
+- HTTP 状态码请求次数之和等于总请求数。
+- 24 小时请求次数之和等于总请求数。
+- 5xx 错误次数与对应状态码统计一致。
+- 单个热门 URL 请求次数不超过总请求数。
+- 独立 IP 数量不超过总请求数。
 
-- **对接 B**：`init.sh` 通过 `id -u`、`id -g` 自动填写 `HOST_UID`/`HOST_GID`，保留已有密码和合法配置，不自动 `chown`。容器停止 / 巡检告警 / 恢复的联调记录由组内统一补录：`docker compose stop web` 后 B 侧应在阈值时间内告警，`docker compose start web` 后告警消除。
-- **对接 C**：`summary.csv` 按 `metric,dimension,value` 输出到 `out/`，真实结果输出到 `out/real/`；`hourly` 固定 24 行、北京时间、缺失补 0。C 的 CSV 字段漂移时，看板按契约严格校验表头并给出明确提示，偏差由 D 反馈 C。
+页面显示校验结果及对应数值，形成日志分析与前端展示之间的数据一致性验证机制。
 
-## 14. 风险与待办
+## 6. 服务健康管理与自动化集成
 
-| 风险 / 待办 | 应对 |
-| --- | --- |
-| `out/` 被写 | 只读挂载，容器内写报 `Read-only file system`；产物只由 C 在宿主机生成 |
-| UID/GID 与日志目录权限不匹配 | Nginx 可能无法写日志；使用当前用户 UID/GID，检查 `data/logs` 写权限 |
-| 端口变量未同步 | 三处同源，改 `.env` 一处；变更后做端口回归 |
-| 宿主机端口转发失效 | 见第 12 节排查备忘，重启 dockerd 重建规则 |
-| 本地联调 CSV 的 Git 管理 | `out/*.csv` 为运行时生成的数据产物，不纳入 Git；保留 `out/.gitkeep` 维护目录结构 |
-| 镜像 digest 完整值 | 待补录 `docker inspect --format '{{index .RepoDigests 0}}' nginx:1.27-alpine` |
-| 分支提交与 PR | 已提交 `release/m4-docker` 和 PR #6，等待组长最终审核与合并 |
+### 6.1 容器健康检查
+
+Dockerfile 内置健康检查：
+
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 --start-period=10s \
+  CMD wget -q -O /dev/null "http://127.0.0.1:${WEB_INTERNAL_PORT}/health" || exit 1
+```
+
+| 参数 | 配置值 |
+|---|---|
+| 检查周期 | 30 秒 |
+| 单次超时 | 3 秒 |
+| 失败重试次数 | 3 次 |
+| 启动宽限期 | 10 秒 |
+| 检查接口 | `/health` |
+
+容器健康检查使用内部监听端口，宿主机巡检使用映射后的 `WEB_PORT`。
+
+系统结合 Docker 健康状态与宿主机 HTTP 检查，验证容器运行及服务访问状态。
+
+### 6.2 一键部署集成
+
+`deploy.sh` 负责协调镜像构建、容器启动、健康检查及日志分析。
+
+首次部署时，脚本检查本地基础镜像并构建项目镜像，启动 Compose 服务，在健康检查通过后生成模拟日志报告。
+
+对于已存在的服务，根据容器运行状态、所属工作目录及 Compose 配置摘要确定复用或启动方式。
+
+```mermaid
+flowchart TD
+    A[deploy.sh] --> B[环境与 Compose 配置校验]
+    B --> C{现有服务状态}
+    C -->|不存在| D[构建镜像并创建容器]
+    C -->|配置一致且已停止| E[启动现有容器]
+    C -->|配置一致且运行正常| F[复用现有容器]
+    D --> G[容器健康验证]
+    E --> G
+    F --> G
+    G --> H[宿主机 HTTP 验证]
+    H --> I[日志分析与报告校验]
+    I --> J[部署完成]
+    C -->|配置变化或状态异常| K[报告错误]
+```
+
+部署失败时，按照本次服务状态变更执行对应回滚操作，保留镜像及宿主机持久化数据。
+
+### 6.3 自动巡检集成
+
+`check.sh` 通过 Docker Compose 查询 `web` 服务运行状态，并访问宿主机健康检查接口。
+
+Cron 每五分钟执行一次巡检，异常信息追加至 `out/alert.log`。
+
+系统将容器健康检查、宿主机资源巡检、异常告警及定时任务结合，实现容器化服务的自动化运行管理。
