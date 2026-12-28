@@ -1,423 +1,360 @@
-# LogOps：基于 Shell 与 Docker 的日志分析服务
+# LogOps
 
-LogOps 是《Unix 与 Linux 系统》课程设计项目，面向 Nginx 访问日志的统计分析、可视化展示及自动化运维场景，实现环境初始化、一键部署、日志分析、系统巡检、异常告警及定时报告归档。
+LogOps 是《Unix 与 Linux 系统》课程设计项目。它用 Bash 和 AWK 分析 Nginx 访问日志，生成 CSV 汇总表和 Markdown 报告，并通过 Docker 中的 Nginx 提供 Web 看板。
 
-项目采用 Bash、AWK、Docker、Docker Compose、Nginx 及 HTML、CSS、JavaScript 构建，在 Linux 宿主机执行日志处理与自动化运维，通过容器化 Web 服务提供统计结果展示。
+第一次使用时，按第 1 节操作即可打开看板。第 2 节介绍如何从模拟数据切换到真实访问记录。其余章节按需查阅。
 
-## 1. 功能特性
+[1 快速开始](#1-快速开始) · [2 日志分析](#2-日志分析) · [3 配置管理](#3-配置管理) · [4 系统巡检](#4-系统巡检) · [5 定时任务](#5-定时任务) · [6 日志轮转与报告归档](#6-日志轮转与报告归档) · [7 服务管理](#7-服务管理) · [8 测试与排查](#8-测试与排查) · [9 项目结构与分工](#9-项目结构与分工)
 
-### 1.1 核心功能
+## 1 快速开始
 
-| 模块 | 功能 | 实现文件 |
-| --- | --- | --- |
-| M1 | 环境初始化、配置管理及模拟日志生成 | `init.sh`、`generate_logs.sh` |
-| M2 | 日志解析、六类指标统计及报告生成 | `analyze.sh` |
-| M3 | Docker 镜像构建、非 root 运行及健康检查 | `Dockerfile`、`entrypoint.sh` |
-| M4 | Compose 服务编排、数据持久化及 Web 服务 | `compose.yml`、`templates/` |
-| M5 | 一键部署、系统巡检、异常告警及定时任务管理 | `deploy.sh`、`check.sh`、Cron 管理脚本 |
+### 1.1 检查运行环境
 
-### 1.2 扩展功能
-
-- Docker 多阶段构建与构建期资源校验。
-- 容器日志轮转及过期业务日志清理。
-- 历史报告归档及七个自然日保留策略。
-- Web 可视化看板，支持模拟日志与真实日志切换。
-- Makefile 统一操作入口。
-- 部署模块自动化测试。
-
-## 2. 环境配置与部署
-
-### 2.1 运行环境
-
-课程参考环境：Ubuntu 22.04、Docker 24、Docker Compose v2。
-
-项目已在 Ubuntu WSL2、Docker 29 系列及不同版本的 Compose 环境中完成集成验证。
-
-主要依赖：
-
-- Bash、AWK、curl、sed、grep 等 Linux 命令行工具。
-- Docker、Docker Compose。
-- Cron（定时任务管理）。
-- GNU Make（可选）。
-
-### 2.2 依赖与镜像准备
-
-确认 Docker 服务已启动，当前用户具有 Docker 操作权限。
+请在 Linux 的 Bash 终端中使用有 Docker 权限的普通用户。项目使用 Docker Compose v2。Cron 和 GNU Make 仅在使用相应功能时需要。
 
 ```bash
-docker --version
+id -u
+command -v git bash awk sed grep curl docker
 docker compose version
-docker info
+docker info --format '{{.ServerVersion}}'
 ```
 
-准备基础镜像：
+用户 ID 应为非零值。第二条命令应列出各工具的路径。最后一条能输出版本号，说明当前用户可以连接 Docker 服务。
+
+### 1.2 获取项目并初始化
+
+```bash
+git clone https://github.com/C11yu/logops.git
+cd logops
+./init.sh
+```
+
+后续命令均在项目根目录执行。首次初始化会生成 `.env`，创建运行目录，并在模拟日志缺失或为空时生成 10 万条记录。
+
+```bash
+stat -c '%a %n' .env
+wc -l data/logs/access.log
+```
+
+全新环境下应看到 `600 .env` 和 `100000 data/logs/access.log`。再次初始化会保留已有的有效配置和非空日志。
+
+### 1.3 准备镜像和端口
+
+部署脚本从本地读取 Nginx 基础镜像。先查看本机是否已有该镜像，以及默认端口是否空闲。
+
+```bash
+docker images nginx:1.27-alpine
+ss -ltn 'sport = :8080'
+```
+
+如果镜像列表中没有 `nginx:1.27-alpine`，执行以下命令下载。
 
 ```bash
 docker pull nginx:1.27-alpine
 ```
 
-离线环境支持通过 `docker save` 和 `docker load` 完成基础镜像迁移。
+如果端口检查出现 `LISTEN`，请先按 [3.2](#32-修改访问端口) 更换宿主机端口，再继续部署。只有表头时可直接继续。
 
-### 2.3 环境变量说明
-
-项目通过 `.env` 统一管理运行参数，由初始化脚本根据 `.env.example` 自动生成。
-
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `WEB_PORT` | 8080 | 宿主机 Web 服务访问端口 |
-| `WEB_INTERNAL_PORT` | 8080 | 容器内部监听端口 |
-| `TOP_N` | 10 | 热门 URL 统计数量 |
-| `DISK_THRESHOLD` | 80 | 磁盘使用率告警阈值（%） |
-| `MEM_THRESHOLD` | 90 | 内存使用率告警阈值（%） |
-| `APP_PASSWORD` | 自动生成 | 应用初始化配置字段 |
-| `HOST_UID` | 自动填充 | 容器运行用户 UID |
-| `HOST_GID` | 自动填充 | 容器运行用户 GID |
-
-默认配置可直接用于部署。如需调整端口、统计数量或告警阈值，可在初始化完成后、一键部署前修改 `.env`。
-
-### 2.4 初始化与一键部署
+### 1.4 启动服务
 
 ```bash
-git clone https://github.com/C11yu/logops.git && cd logops
-./init.sh
 ./deploy.sh
 ```
 
-初始化脚本完成环境配置及 100,000 条模拟 Nginx 访问日志的生成。
+首次部署会构建镜像、启动容器并等待健康检查通过。脚本随后从宿主机访问 `/health`，分析模拟日志，最后输出看板地址和报告路径。
 
-部署脚本执行环境检查、镜像构建、容器启动、健康验证及日志分析，输出服务访问地址与报告路径。
+### 1.5 打开看板并检查服务
 
-### 2.5 服务访问与停止
-
-| 服务 | 默认访问地址 |
-| --- | --- |
-| Web 看板 | http://localhost:8080 |
-| 健康检查 | http://localhost:8080/health |
-| 模拟日志统计数据 | http://localhost:8080/data/summary.csv |
-| 真实日志统计数据 | http://localhost:8080/data/real/summary.csv |
-
-真实日志统计数据在完成实际 Nginx 访问日志分析后生成。
-
-查看容器运行状态：
+在部署机器的浏览器中打开 [http://localhost:8080/](http://localhost:8080/)。如果修改过端口，请使用部署脚本输出的地址。
 
 ```bash
 docker compose ps
+curl -sS -o /dev/null -w 'HTTP %{http_code}\n' "http://127.0.0.1:$(sed -n 's/^WEB_PORT=//p' .env)/health"
 ```
 
-停止服务：
+正常情况下，`web` 服务显示 `healthy`，健康接口返回 `HTTP 200`。首次部署只生成模拟日志报告，真实数据的生成方法见第 2.2 节。
+
+## 2 日志分析
+
+### 2.1 查看模拟日志报告
+
+部署完成后，可以直接查看汇总表和报告开头。
 
 ```bash
-docker compose down
+head -n 15 out/summary.csv
+head -n 20 out/report.md
 ```
 
-## 3. 系统架构
+CSV 的表头为 `metric,dimension,value`。报告统计有效请求总数、独立 IP 数、热门 URL、HTTP 状态码分布、5xx 错误和每小时请求量。时间按北京时间（UTC+8）汇总，5xx 请求明细见 Markdown 报告。
 
-系统由宿主机脚本层、数据层及容器化展示层组成。
-
-```mermaid
-flowchart TD
-    INIT[init.sh 环境初始化] --> ENV[.env 环境配置]
-    INIT --> SIM[模拟日志 access.log]
-
-    ENV --> DEPLOY[deploy.sh 一键部署]
-    DEPLOY --> COMPOSE[Docker Compose]
-    COMPOSE --> WEB[Nginx Web 容器]
-    WEB --> REAL[真实日志 nginx_access.log]
-
-    DEPLOY --> ANALYZE[analyze.sh 日志分析]
-    SIM --> ANALYZE
-    REAL --> ANALYZE
-    ANALYZE --> REPORT[CSV 与 Markdown 报告]
-    REPORT --> WEB
-
-    CRON[Cron 定时任务] --> CHECK[check.sh 系统巡检]
-    CRON --> ANALYZE
-    CRON --> CLEAN[业务日志清理]
-    CRON --> ARCHIVE[历史报告归档]
-
-    REPORT --> ARCHIVE
-    CHECK --> ALERT[alert.log 异常告警]
-    WEB --> BROWSER[浏览器 Web 看板]
-```
-
-宿主机负责日志生成、指标统计、报告输出及自动化运维。Nginx 容器负责静态资源托管、统计数据提供及真实访问日志记录。
-
-系统使用 Docker Bind Mount 实现宿主机与容器的数据共享与持久化。
-
-| 宿主机目录 | 容器目录 | 挂载权限 |
-| --- | --- | --- |
-| `conf/` | `/etc/nginx/conf.d` | 只读 |
-| `out/` | `/usr/share/nginx/html/data` | 只读 |
-| `data/logs/` | `/logs` | 读写 |
-
-容器采用宿主机普通用户身份运行，Nginx 监听端口通过环境变量渲染配置。Web 服务使用静态资源托管方式，适用于本地及受控实验环境。
-
-## 4. 项目结构
-
-```text
-logops/
-├── .env.example
-├── .dockerignore
-├── .gitignore
-├── README.md
-├── Dockerfile
-├── compose.yml
-├── Makefile
-├── init.sh                  # 环境初始化
-├── generate_logs.sh         # 模拟日志生成
-├── analyze.sh               # 日志分析与报告生成
-├── deploy.sh                # 一键部署
-├── test_deploy.sh           # 部署自动化测试
-├── check.sh                 # 系统巡检与异常告警
-├── install_cron.sh          # 定时任务安装
-├── uninstall_cron.sh        # 定时任务卸载
-├── rotate_biz_logs.sh       # 业务日志清理
-├── rotate_reports.sh        # 报告归档
-├── entrypoint.sh            # 容器启动与配置渲染
-├── conf/                    # 外部配置
-├── templates/               # Nginx 配置模板
-├── web/                     # Web 看板静态资源
-│   ├── index.html
-│   ├── style.css
-│   └── app.js
-├── data/
-│   └── logs/                # 日志存储
-├── out/                     # 分析报告及运行结果
-└── docs/                    # 项目设计文档
-    ├── interface-contract.md
-    └── docker-plan.md
-```
-
-`.env`、运行日志及自动生成的报告由本地运行环境管理，不纳入 Git 版本控制。
-
-## 5. 功能与使用说明
-
-### 5.1 环境初始化
-
-```bash
-./init.sh
-```
-
-初始化脚本完成依赖检查、运行目录创建、环境变量配置、随机密码生成、宿主机 UID/GID 填充及模拟日志生成。
-
-`.env` 文件权限设置为 `600`。重复初始化时保留已有合法配置及非空模拟日志。
-
-### 5.2 日志分析
-
-系统支持 Nginx Combined 格式日志，通过 AWK 完成记录解析、有效性校验、时间转换及指标统计。
-
-| 统计指标 | CSV 标识 |
-| --- | --- |
-| 有效总请求数 | `total_requests` |
-| 独立 IP 数 | `unique_ips` |
-| 请求量 Top N URL | `top_url` |
-| HTTP 状态码分布 | `status_code` |
-| 5xx 服务端错误统计 | `error_5xx` |
-| 24 小时访问趋势 | `hourly` |
-
-访问趋势统一按北京时间（UTC+8）汇总。
-
-分析模拟日志：
+要重新统计并列出访问量最高的 10 个 URL，执行以下命令。
 
 ```bash
 ./analyze.sh --log data/logs/access.log --top 10 --out out
 ```
 
-分析结果：
+### 2.2 生成真实访问报告
 
-```text
-out/summary.csv
-out/report.md
-```
-
-分析真实日志：
+访问看板首页会产生 Nginx 访问记录。也可以直接在终端请求首页，再分析日志。
 
 ```bash
+curl -fsS -o /dev/null "http://127.0.0.1:$(sed -n 's/^WEB_PORT=//p' .env)/"
+tail -n 3 data/logs/nginx_access.log
 ./analyze.sh --log data/logs/nginx_access.log --out out/real
+head -n 10 out/real/summary.csv
 ```
 
-分析结果：
+在看板的数据源菜单中选择 **真实日志 nginx_access.log**，点击刷新。看板读取上次分析生成的 CSV。后续访问要等下一次手动分析或定时分析后才会计入统计。
 
-```text
-out/real/summary.csv
-out/real/report.md
-```
+| 数据源 | 输入日志 | 汇总表 | 报告 |
+| --- | --- | --- | --- |
+| 模拟日志 | `data/logs/access.log` | `out/summary.csv` | `out/report.md` |
+| 真实日志 | `data/logs/nginx_access.log` | `out/real/summary.csv` | `out/real/report.md` |
 
-CSV 采用统一的 `metric,dimension,value` 格式。Markdown 报告包含统计指标、按日期和小时的访问趋势及 5xx 请求明细。
+### 2.3 调整统计范围
 
-### 5.3 一键部署
+`--log` 指定 Nginx Combined 格式的输入文件，`--top` 指定热门 URL 数量，`--out` 指定输出目录。下面的示例将前 5 个热门 URL 的统计结果单独保存，不覆盖看板数据。
 
 ```bash
-./deploy.sh
+./analyze.sh --log data/logs/access.log --top 5 --out out/top5
+grep '^top_url,' out/top5/summary.csv
 ```
 
-部署流程：
+## 3 配置管理
 
-```text
-环境检查
-    ↓
-镜像构建
-    ↓
-容器启动
-    ↓
-健康状态验证
-    ↓
-日志分析
-    ↓
-输出服务与报告地址
-```
+### 3.1 查看当前配置
 
-重复部署时复用配置一致的健康容器并更新分析报告。部署失败时根据本次服务变更情况执行回滚。
-
-### 5.4 Web 看板
-
-Web 看板提供以下功能：
-
-- 模拟日志与真实日志数据源切换。
-- 六类核心指标可视化展示。
-- 统计数据刷新。
-- 统计结果一致性校验。
-
-页面、样式及脚本均随 Docker 镜像分发，无外部 CDN 依赖。
-
-### 5.5 系统巡检
-
-执行正常巡检：
+`.env` 由 [配置模板](.env.example) 生成。下面的命令只显示端口、统计参数、巡检阈值和运行身份，避免打印密码。
 
 ```bash
-./check.sh
+grep -E '^(WEB_PORT|WEB_INTERNAL_PORT|TOP_N|DISK_THRESHOLD|MEM_THRESHOLD|HOST_UID|HOST_GID)=' .env
 ```
 
-执行详细巡检：
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `WEB_PORT` | 8080 | 浏览器访问的宿主机端口 |
+| `WEB_INTERNAL_PORT` | 8080 | Nginx 在容器内监听的端口 |
+| `TOP_N` | 10 | 热门 URL 数量，单次分析可用 `--top` 覆盖 |
+| `DISK_THRESHOLD` | 80 | 磁盘使用率告警阈值（%） |
+| `MEM_THRESHOLD` | 90 | 内存使用率告警阈值（%） |
+| `HOST_UID`、`HOST_GID` | 当前用户和组的 ID | 容器运行身份，两个值均须非零 |
+| `APP_PASSWORD` | 初始化时随机生成 | 预留字段，当前静态看板不使用该密码登录 |
+
+### 3.2 修改访问端口
+
+仅在需要换端口时执行。以下示例将宿主机端口改为 `18082`，容器内部端口保持不变。先确认新端口没有监听进程。
+
+```bash
+ss -ltn 'sport = :18082'
+```
+
+如果已经部署过，先确认当前目录属于本次部署，再按第 7.3 节移除原容器。首次部署可以直接修改。
+
+```bash
+sed -i 's/^WEB_PORT=.*/WEB_PORT=18082/' .env
+grep '^WEB_PORT=' .env
+docker compose config --quiet
+```
+
+配置检查成功时通常没有输出。回到第 1.4 节部署，随后打开 [http://localhost:18082/](http://localhost:18082/)。
+
+## 4 系统巡检
+
+### 4.1 检查资源和服务状态
 
 ```bash
 ./check.sh --verbose
+echo "$?"
 ```
 
-| 巡检项目 | 正常条件 |
-| --- | --- |
-| 磁盘使用率 | 不超过配置阈值，默认 80% |
-| 内存使用率 | 不超过配置阈值，默认 90% |
-| Web 容器状态 | running |
-| 健康接口响应 | HTTP 200 |
-
-异常告警追加写入 `out/alert.log`，详细巡检模式输出各项检查的实际数值、阈值及判断结果。
+详细模式显示磁盘和内存使用率、告警阈值、容器状态以及健康接口响应。紧接着执行的 `echo "$?"` 显示巡检退出码。
 
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 巡检正常 |
-| 1 | 发现异常 |
-| 2 | 参数、配置或依赖检查异常 |
+| 1 | 资源超限或服务异常 |
+| 2 | 参数、配置或依赖有误 |
 
-### 5.6 Cron 定时任务
+### 4.2 查看告警记录
 
-安装定时任务：
+```bash
+if [ -f out/alert.log ]; then tail -n 10 out/alert.log; else echo '暂无告警文件'; fi
+```
+
+巡检发现异常时，会将告警追加到 `out/alert.log`。服务恢复后，历史告警仍会保留。可再次运行 `./check.sh` 确认当前状态。
+
+## 5 定时任务
+
+### 5.1 安装并核对任务
+
+需要自动巡检和归档时，确认宿主机的 Cron 服务已启动，再执行以下命令。
 
 ```bash
 ./install_cron.sh
+crontab -l | sed -n '/# >>> LogOps cron begin/,/# <<< LogOps cron end/p'
 ```
 
-查看定时任务：
+两个标记之间应有 3 条任务。调度时间以宿主机为准。
 
-```bash
-crontab -l
-```
-
-| 执行周期 | 任务内容 | 执行日志 |
+| 执行时间 | 任务 | 运行日志 |
 | --- | --- | --- |
 | 每 5 分钟 | 系统巡检 | `out/cron-check.log` |
-| 每日 00:00 | 模拟日志分析、真实日志分析及报告归档 | `out/cron-analyze.log` |
-| 每日 00:00 | 过期业务日志清理 | `out/cron-rotate-biz.log` |
+| 每日 00:00 | 分析两种日志，成功后归档报告 | `out/cron-analyze.log` |
+| 每日 00:00 | 清理过期业务日志 | `out/cron-rotate-biz.log` |
 
-任务调度时间以宿主机 Cron 服务为准。
+### 5.2 查看执行记录
 
-卸载定时任务：
+等任务至少运行一次后，检查对应的日志。刚安装时可能还没有日志文件。
+
+```bash
+find out -maxdepth 1 -name 'cron-*.log' -print -exec tail -n 5 {} \;
+```
+
+### 5.3 卸载定时任务
+
+任务使用绝对路径。停用项目或移动目录前，先卸载本次安装的 LogOps 任务。
 
 ```bash
 ./uninstall_cron.sh
+crontab -l
 ```
 
-Cron 管理脚本支持重复安装及独立卸载，并保留当前用户其他定时任务。
+确认 LogOps 标记及其中的任务已移除，其他任务仍然保留。移动项目后，如需继续使用定时任务，请在新目录重新安装。
 
-### 5.7 日志轮转
+## 6 日志轮转与报告归档
 
-容器运行日志采用 Docker `json-file` 日志驱动，配置单个日志文件最大为 10 MB，最多保留 3 个文件。
+### 6.1 查看容器日志配置
 
-业务日志清理采用七个自然日的截止时间，处理 `data/logs/` 顶层符合条件的历史 `.log` 文件，保留当前模拟日志、Nginx 访问日志及错误日志。
+在 Web 服务运行时查看 Docker 的日志驱动和轮转参数。
 
-预览待清理日志：
+```bash
+docker inspect -f '{{json .HostConfig.LogConfig}}' "$(docker compose ps -q web)"
+```
+
+默认使用 `json-file`，单个文件上限为 `10m`，最多保留 3 个文件。这一限制适用于容器标准输出和标准错误日志。
+
+### 6.2 预览并清理过期业务日志
 
 ```bash
 ./rotate_biz_logs.sh --dry-run
 ```
 
-执行日志清理：
+脚本只检查 `data/logs/` 顶层的 `.log` 文件，跳过 `access.log`、`nginx_access.log` 和 `error.log`。修改时间不晚于 7 天前零点的其他日志会列入清理范围。
+
+**确认预览列表后**，再执行以下命令删除过期文件。
 
 ```bash
 ./rotate_biz_logs.sh
 ```
 
-### 5.8 报告归档
+### 6.3 归档两套报告
 
-完成模拟日志及真实日志分析后，执行：
+先完成第 2 节的两种日志分析。归档脚本要求两份 CSV 和两份 Markdown 报告均可读。
 
 ```bash
 ./rotate_reports.sh
+find out/history -type f | sort | tail -n 12
 ```
 
-归档结构：
+每次归档都在当天的日期目录下创建独立批次。脚本保留今天和此前 6 天的归档，清理更早的历史批次。
 
-```text
-out/history/
-└── YYYY-MM-DD/
-    └── HH-MM-SS.XXXXXX/
-        ├── report.md
-        ├── summary.csv
-        └── real/
-            ├── report.md
-            └── summary.csv
+## 7 服务管理
+
+### 7.1 使用 Makefile
+
+安装 GNU Make 并完成初始化后，可按需选择以下命令。已运行 `./deploy.sh` 的用户无需再执行 `make up`。
+
+```bash
+make build    # 构建 Web 镜像
+make up       # 执行一键部署
+make check    # 运行常规巡检
+make report   # 更新模拟日志报告
 ```
 
-每次归档按照日期及运行批次独立保存两套分析报告，保留最近七个自然日的历史记录。
+### 7.2 暂停和恢复看板
 
-### 5.9 Makefile
+需要临时停服时，先核对容器所属目录。以下两条命令应输出同一路径。如果不一致，请回到创建该容器的项目目录操作。
 
-| 命令 | 功能 |
-| --- | --- |
-| `make build` | 构建 Web 镜像 |
-| `make up` | 执行一键部署 |
-| `make check` | 执行系统巡检 |
-| `make report` | 生成模拟日志分析报告 |
+```bash
+pwd -P
+docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' logops-web
+```
 
-首次使用前需完成环境初始化。
+暂停服务会保留容器。若已安装定时巡检，停服期间可能产生告警。
 
-## 6. 功能验收
+```bash
+docker compose stop web
+```
 
-按照以下流程完成系统验收。
+需要恢复时，启动原容器。状态从 `starting` 变为 `healthy` 后即可访问看板。
 
-| 步骤 | 验收操作 | 验收内容 |
-| --- | --- | --- |
-| 1 | 查看 Git 提交记录及项目目录 | 仓库结构与交付文件完整性 |
-| 2 | 连续执行两次 `./init.sh` | 环境初始化及幂等性 |
-| 3 | 执行 `./analyze.sh` 并核对统计报告 | 日志分析及指标正确性 |
-| 4 | 执行 `./deploy.sh` 并访问 Web 看板 | 一键部署与健康检查 |
-| 5 | 停止 Web 容器并执行 `./check.sh` | 异常巡检与告警机制 |
-| 6 | 查看容器挂载信息并重启容器 | 日志及报告持久化 |
+```bash
+docker compose start web
+docker compose ps
+```
 
-部署模块自动化测试：
+### 7.3 停止并移除容器
+
+仅在停用项目或需要重新创建容器时执行。先按第 7.2 节核对目录。若要停用定时任务，按第 5.3 节卸载。
+
+```bash
+docker compose down
+```
+
+日志和报告留在宿主机的 `data/logs/` 和 `out/` 中。需要重新部署时，运行 `./deploy.sh`。
+
+## 8 测试与排查
+
+### 8.1 运行部署模拟测试
 
 ```bash
 ./test_deploy.sh
 ```
 
-测试采用 Mock 方式覆盖正常部署、重复部署、构建异常、启动异常、故障回滚、配置校验及报告完整性等 17 项场景。
+测试脚本模拟 Docker 命令和 HTTP 响应，覆盖参数校验、首次与重复部署、构建与启动失败、回滚、容器保护及报告有效性等 17 个场景。全部通过时，末行显示 `ALL MOCK TESTS PASSED`。
 
-## 7. 技术文档
+### 8.2 排查服务启动失败
 
-- [公共接口约定](docs/interface-contract.md)
-- [Docker 设计方案](docs/docker-plan.md)
+```bash
+docker compose config --quiet
+docker compose ps -a
+docker compose logs --tail 30 web
+```
 
-## 8. 小组分工
+| 现象 | 处理方法 |
+| --- | --- |
+| 提示缺少基础镜像 | 按第 1.3 节下载镜像 |
+| 端口已被占用 | 按第 3.2 节修改 `WEB_PORT` |
+| 已有容器属于其他目录 | 按第 7.2 节核对路径，不要直接删除同名容器 |
+| 看板没有真实数据 | 按第 2.2 节产生访问记录并重新分析 |
+
+## 9 项目结构与分工
+
+### 9.1 查看模块和技术文档
+
+```bash
+ls -1 *.sh Dockerfile compose.yml Makefile
+ls -1 docs/ templates/ web/
+```
+
+| 模块 | 主要文件 | 职责 |
+| --- | --- | --- |
+| M1 | `init.sh`、`generate_logs.sh` | 初始化配置和模拟日志 |
+| M2 | `analyze.sh` | 解析日志、生成报告 |
+| M3 | `Dockerfile`、`entrypoint.sh` | 多阶段构建、非 root 运行、容器健康检查 |
+| M4 | `compose.yml`、`templates/`、`web/` | 编排服务、挂载目录、托管看板 |
+| M5 | `deploy.sh`、`check.sh`、Cron 管理脚本 | 部署、巡检、告警和定时任务 |
+
+[公共接口约定](docs/interface-contract.md) · [Docker 设计方案](docs/docker-plan.md)
+
+### 9.2 查看协作记录与小组分工
+
+```bash
+git shortlog -sn HEAD
+git log --oneline -10
+```
+
+以下分工包括代码开发、集成验收和课程材料整理。
 
 | 姓名 | 学号 | 角色 | 负责模块 |
 | --- | --- | --- | --- |
